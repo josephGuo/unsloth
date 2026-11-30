@@ -4679,6 +4679,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
         _wrap_distillation_padding_mask(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    if trainer_file == "server_distillation_trainer":
+        try:
+            from ._server_distillation import wrap_server_distillation
+            trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            if wrap_server_distillation(trainer_cls):
+                _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model",))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not route {RLTrainer_name} through hidden states: {e}")
     if trainer_file == "grpo_trainer":
         try:
             from ._on_policy_distillation import wrap_grpo_on_policy_distillation
@@ -6942,6 +6950,15 @@ def patch_trl_async_grpo():
                     kwargs["processing_class"] = processing_class
                 args, kwargs = _pin_async_grpo_server_url(args, kwargs)
                 super().__init__(*args, **kwargs)
+                # Environment rewards are graded serially in the spawned rollout process: start it in
+                # an Unsloth entry point (importable there without Unsloth) that grades them concurrently.
+                try:
+                    from ._async_grpo_rollout import load_rollout_module
+                    load_rollout_module().install(self, async_module)
+                except Exception as e:
+                    logger.info(
+                        f"Unsloth: Could not patch the AsyncGRPO rollout process entry: {e}"
+                    )
 
         async_module.AsyncRolloutWorker = AsyncRolloutWorker
     return

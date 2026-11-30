@@ -1246,8 +1246,24 @@ def _logical_shape(weight, base):
     return tuple(weight.shape)
 
 
+def _zoo_tiled(module):
+    forward = module.__dict__.get("forward")
+    return bool(getattr(getattr(forward, "__func__", None), "_unsloth_tiled_forward", False))
+
+
+def _zoo_tiled_inner(module):
+    inner = module.__dict__.get("_unsloth_forward")
+    if inner is None:
+        inner = type(module).forward
+    return functools.partial(inner, module) if isinstance(inner, types.FunctionType) else inner
+
+
 def _forward_source(module):
     forward = module.forward
+    if _zoo_tiled(module):
+        forward = _zoo_tiled_inner(module)
+        while isinstance(forward, functools.partial):
+            forward = forward.func
     for _ in range(4):
         forward = getattr(forward, "__func__", forward)
         forward = inspect.unwrap(forward)
@@ -2434,6 +2450,17 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+def _rows_gather(x, index):
+    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
+    return x[index]
+
+
+def _rows_sum(rows, index, src):
+    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
+    out = src.new_zeros((rows, *src.shape[1:]))
+    return out.index_put_((index,), src, accumulate = True)
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
     routing = _moe_checkpoint_routing()
     if routing is not None:
@@ -2464,10 +2491,10 @@ def _sharded_experts(shard, prior, hidden, index, weights):
     x = _experts_copy(x, group)  # the experts' share of the input gradient is a partial sum over tp
     if weights.requires_grad:
         weights = _experts_copy(weights, group)
-    xc = x.index_select(0, token)
+    xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
     if dense:
-        wc = weights.index_select(0, token)[:, lo:hi]
+        wc = _rows_gather(weights, token)[:, lo:hi]
         wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
     else:
         wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
@@ -2475,7 +2502,7 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         wc = wc * 0
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
-    y = yc.new_zeros((rows, yc.shape[-1])).index_add(0, token, yc)
+    y = _rows_sum(rows, token, yc)
     y = _experts_reduce(y, group)[:tokens]
     return y.reshape(*shape[:-1], y.shape[-1])
 
@@ -3745,10 +3772,20 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     return head
 
 
+def _check_vocab_rows(local, rows):
+    if rows is not None and local.shape[0] != rows[1]:
+        raise RuntimeError(
+            f"Unsloth: the vocab-parallel lm_head holds {local.shape[0]} of this rank's {rows[1]} vocab rows here; "
+            "under FSDP2 x tensor parallel call it (and vocab_parallel_cross_entropy) inside the model's forward."
+        )
+
+
 def _vocab_head_local(head, x):
     """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype."""
     weight, base = _weight(head)
     W = _local(weight)
+    rows = head.__dict__.get("_unsloth_vocab_rows")
+    _check_vocab_rows(W, rows)
     y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
@@ -3756,6 +3793,7 @@ def _vocab_head_local(head, x):
                 continue
             A = _local(head.lora_A[adapter].weight)
             B = _local(head.lora_B[adapter].weight)
+            _check_vocab_rows(B, rows)
             dropout = head.lora_dropout[adapter]
             z = F.linear(F.linear(dropout(x.to(A.dtype)), A), B)
             y = y + (z * head.scaling[adapter]).to(y.dtype)
@@ -4079,7 +4117,14 @@ def apply_tensor_parallel(
             proj.module._unsloth_tp_coord = (rank, tp)
         if _region_dropout_p(module, model):
             dropout_regions += 1
-            module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
+            if _zoo_tiled(module):
+                # Zoo replays the inner forward per tile in backward: wrap that so each tile's masks use dropout mode.
+                inner = _zoo_tiled_inner(module)
+                module.__dict__["_unsloth_forward"] = functools.partial(
+                    _dropout_region_forward(module, inner)
+                )
+            else:
+                module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
@@ -4328,13 +4373,6 @@ def check_tp_dp_composition(model, dp_mesh):
     if dp_mesh.ndim != 1:
         raise ValueError(
             "Unsloth: native FSDP2 over a tensor parallel model takes a 1-D dp mesh (mesh['dp'])."
-        )
-    inner = _unwrap(model)
-    head = inner.get_output_embeddings() if hasattr(inner, "get_output_embeddings") else None
-    if is_vocab_parallel_head(head):
-        raise ValueError(
-            "Unsloth: native FSDP2 over a tensor parallel model with a vocab-parallel lm_head is not supported "
-            f"yet; unset {_VOCAB_PARALLEL_ENV} / TPConfig.vocab_parallel_head for dp x tp."
         )
     dp_ranks, tp_ranks = set(dp_mesh.mesh.tolist()), set(tp_mesh.mesh.tolist())
     me = dist.get_rank()
