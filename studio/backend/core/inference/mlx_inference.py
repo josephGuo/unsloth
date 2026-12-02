@@ -37,6 +37,7 @@ from core.inference.runtime_context import (
 from core.inference.chat_template_helpers import (
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
+    coalesce_consecutive_user_turns,
     count_structured_images as _count_vlm_images,
     count_structured_videos as _count_vlm_videos,
     detect_reasoning_channel_markers,
@@ -4813,8 +4814,17 @@ def _make_mlx_presence_penalty_processor(penalty: float, window = None):
     return _processor
 
 
-def _row_logits_processors(processors):
-    """A reply's processors, each starting at the prompt's last token."""
+@functools.lru_cache(maxsize = 1)
+def _mlx_lm_prefill_keeps_history():
+    """mlx-lm 0.32 added the cold prefill's tokens to its logits processor history."""
+    from mlx_lm import __version__
+    from packaging.version import Version
+
+    return Version(__version__) >= Version("0.32.0")
+
+
+def _row_logits_processors(processors, *, keep_repetition_history = False):
+    """A row starts at the prompt's last token, except for prompt-scoped repetition."""
     if not processors:
         return []
 
@@ -4830,7 +4840,14 @@ def _row_logits_processors(processors):
             _narrowed.settle = lambda tokens: processor.settle(tokens[state["offset"] :])
         return _narrowed
 
-    return [_shown(processor) for processor in processors]
+    return [
+        processor
+        if keep_repetition_history
+        and getattr(processor, "scores_chat_prompt", False)
+        and _mlx_lm_prefill_keeps_history()
+        else _shown(processor)
+        for processor in processors
+    ]
 
 
 def _make_mlx_frequency_penalty_processor(penalty: float, window = None):
@@ -5063,6 +5080,9 @@ def _with_prompt_history(processor, prompt, window):
     return _processor
 
 
+_CHAT_REPETITION_CONTEXT = 20  # mlx-lm's default repetition_context_size
+
+
 def _mlx_sampling_processors(
     *,
     repetition_penalty = None,
@@ -5095,10 +5115,13 @@ def _mlx_sampling_processors(
     if repetition_penalty is not None and float(repetition_penalty) not in (0.0, 1.0):
         from mlx_lm.sample_utils import make_logits_processors
 
-        window = {} if penalty_window is None else {"repetition_context_size": penalty_window}
-        repetition = make_logits_processors(repetition_penalty = float(repetition_penalty), **window)
+        window = _CHAT_REPETITION_CONTEXT if penalty_window is None else penalty_window
+        repetition = make_logits_processors(
+            repetition_penalty = float(repetition_penalty), repetition_context_size = window
+        )
         for processor in repetition:
             processor.history_only = True
+            processor.scores_chat_prompt = penalty_window is None
         penalties.extend(repetition)
     if presence_penalty:
         penalties.append(
@@ -5777,7 +5800,13 @@ class _TextBatchSession:
             all_tokens = [prefix],
             samplers = [plan.sampler],
             logits_processors = [
-                _failing_alone(row, _row_logits_processors(_with_budget(plan, all_tokens)))
+                _failing_alone(
+                    row,
+                    _row_logits_processors(
+                        _with_budget(plan, all_tokens),
+                        keep_repetition_history = row_kwargs["prompt_ids"] is None,
+                    ),
+                )
             ],
         )
         if len(uids) != 1:
@@ -6932,6 +6961,7 @@ class MLXInferenceBackend:
         max_tokens = None,
         limit = None,
         enable_thinking = None,
+        resumes_thought = False,
     ):
         """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
         if not isinstance(prompt, str):
@@ -6965,6 +6995,7 @@ class MLXInferenceBackend:
             markers,
             prompt,
             close = getattr(self, "_thought_close", "") if prompt else "",
+            resumed = resumes_thought,
         )
 
     def _prefill_step_kwargs(
@@ -8215,12 +8246,14 @@ class MLXInferenceBackend:
         system_prompt,
         image,
         video = 0,
+        images = (),
     ):
         """The turns this request renders, whichever way its reply is decoded."""
         if (self._is_vlm or self._reads_vision_input()) and (image is not None or video):
             from core.inference.chat_template_helpers import (
                 chat_render_target as _chat_render_target,
             )
+
             full_messages = messages_with_attached_image(
                 messages,
                 system_prompt = system_prompt,
@@ -8231,6 +8264,10 @@ class MLXInferenceBackend:
                 image = int(image is not None),
                 video = video,
             )
+            if len(images) > 1 and not self._multi_image_marker:
+                # Generation serves the newest picture alone, trimmed before the merge.
+                trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
         return full_messages
@@ -8252,11 +8289,9 @@ class MLXInferenceBackend:
         if self._model is None:
             raise RuntimeError("No model loaded")
         images = list(images or ())
-        full_messages = self._conversation_to_render(messages, system_prompt, images or None)
-        if len(images) > 1 and not self._multi_image_marker:
-            # Generation serves the newest picture alone.
-            full_messages = list(full_messages)
-            trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
+        full_messages = self._conversation_to_render(
+            messages, system_prompt, images or None, images = images
+        )
 
         if self._is_vlm:
             # One image per marker, else the structured-item check raises.
@@ -8405,6 +8440,7 @@ class MLXInferenceBackend:
                 )
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
             stream = self._generate_vlm(
@@ -8761,7 +8797,11 @@ class MLXInferenceBackend:
                     prompt_tokens,
                     cached_n,
                 ) = self._prepare_prompt_cache(prompt, _adapter_state, lend = True)
-            budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+            budget_kwargs = dict(
+                max_tokens = max_new_tokens,
+                enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
+            )
             max_new_tokens, prompt_n = self._sized_generation(prompt, max_new_tokens, prompt_tokens)
             budget = self._reasoning_budget_processor(
                 prompt,
@@ -8801,6 +8841,14 @@ class MLXInferenceBackend:
                 if input_embeddings is not None:
                     gen_kwargs["input_embeddings"] = input_embeddings
                 if logits_processors is not None:
+                    if prompt_ids is None and cached_n:
+                        logits_processors = [
+                            _with_prompt_history(processor, prompt_tokens, _CHAT_REPETITION_CONTEXT)
+                            if getattr(processor, "scores_chat_prompt", False)
+                            and _mlx_lm_prefill_keeps_history()
+                            else processor
+                            for processor in logits_processors
+                        ]
                     gen_kwargs["logits_processors"] = logits_processors
                 live = self._live_progress(cached_n)
                 if live is not None:
@@ -9097,6 +9145,7 @@ class MLXInferenceBackend:
                 constraint,
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
             ),
         )
 
@@ -9398,7 +9447,11 @@ class MLXInferenceBackend:
             sequences = _mlx_stop_sequences(stop),
             normalizer = normalizer,
         )
-        budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
         max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
@@ -9544,7 +9597,11 @@ class MLXInferenceBackend:
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
-        budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
         max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
