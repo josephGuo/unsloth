@@ -63,11 +63,15 @@ class _ClampedExperts(torch.nn.Module):
 
 def _transformers_experts(model_type):
     transformers = pytest.importorskip("transformers")
+    name = f"transformers.models.{model_type}"
     try:
-        module = importlib.import_module(f"transformers.models.{model_type}.modeling_{model_type}")
-        config = transformers.AutoConfig.for_model(model_type)
-    except Exception:
+        module = importlib.import_module(f"{name}.modeling_{model_type}")
+    except ModuleNotFoundError as exc:
+        # Only an absent model skips; a model that is present but fails to import or configure is a failure.
+        if exc.name not in (name, f"{name}.modeling_{model_type}"):
+            raise
         pytest.skip(f"transformers {transformers.__version__} has no {model_type}")
+    config = transformers.AutoConfig.for_model(model_type)
     cls = next(
         (
             getattr(module, name)
@@ -154,7 +158,11 @@ def _oracle(experts, hidden, index, weights, ids):
                 W = getattr(base, name)[e].double().cpu()
                 A = experts.adapters[name].lora_A[u][e].double().cpu()
                 B = experts.adapters[name].lora_B[u][e].double().cpu()
-                return x @ (W + 2.0 * B @ A).t()
+                delta = B @ A
+                # PEFT before 0.19 reads axis 1 of the (E, out, in) stack as in_features: B @ A is then (in, out).
+                if experts.transposed:
+                    delta = delta.t()
+                return x @ (W + 2.0 * delta).t()
 
             gate, up = proj("gate_up_proj", hidden[t].double()).chunk(2, dim = -1)
             inter = torch.nn.functional.silu(gate.clamp(max = LIMIT)) * up.clamp(-LIMIT, LIMIT)
