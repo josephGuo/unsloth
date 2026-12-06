@@ -54,6 +54,26 @@ def _fused_enabled():
 if triton is not None:
 
     @triton.jit
+    def _sqrt_rn(x):
+        # ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal, e.g. exp_avg_sq after a 1e-20 gradient;
+        # scaling by 2**64 first is exact, so the result matches a correct sqrt bit for bit.
+        tiny = x < 1.1754943508222875e-38
+        return tl.where(
+            tiny,
+            tl.sqrt_rn(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
+            tl.sqrt_rn(x),
+        )
+
+    @triton.jit
+    def _sqrt(x):
+        tiny = x < 1.1754943508222875e-38
+        return tl.where(
+            tiny,
+            tl.sqrt(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
+            tl.sqrt(x),
+        )
+
+    @triton.jit
     def _round_bf16(x, random):
         # Up with probability low / 2**16: E[result] = x. Same law as (bits + U[0, 2**16)) & -65536.
         bits = x.to(tl.uint32, bitcast = True)
@@ -128,7 +148,7 @@ if triton is not None:
         m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
         v = v * B2
         v = v + W2 * g * g
-        denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+        denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
         p = p + NEG_STEP * tl.div_rn(m, denom)
         r0, r1, r2, _ = tl.randint4x(SEED, i + OFFSET)
         tl.store(P + i, _round_bf16(p, r0), valid)
@@ -175,7 +195,7 @@ if triton is not None:
             m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
             v = v * B2
             v = v + W2 * g * g
-            denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+            denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
             p = p + NEG_STEP * tl.div_rn(m, denom)
             r0, r1, r2, _ = tl.randint4x(SEED, i)
             tl.store(P + i, _round_bf16(p, r0), valid)
@@ -257,7 +277,7 @@ if triton is not None:
             if DECAY_FIRST:
                 base = p * DECAY
         # explicit fma: the decay product stays a separate rounding, as in bitsandbytes' 8-bit kernel
-        stepped = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), base)
+        stepped = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), base)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 stepped = stepped * DECAY
@@ -302,7 +322,7 @@ if triton is not None:
         if HAS_DECAY:
             if DECAY_FIRST:
                 p = p * DECAY
-        p = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), p)
+        p = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), p)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 p = p * DECAY
@@ -329,17 +349,22 @@ def _triton_ok(device):
     if key not in _TRITON_OK:
         try:
             with torch.cuda.device(device):
-                p, g, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(4))
+                p, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(3))
+                # A 1e-20 gradient leaves exp_avg_sq subnormal: the weight must stay finite.
+                g = torch.tensor([1e-20, 0.0], dtype = torch.bfloat16, device = device)
                 seed = 1 << 40  # the int64 specialisation real seeds use
                 _adamw_kernel[(1,)](
-                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 1.0, 1e-8,
+                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 0.0316227766, 1e-8,
                     BLOCK = _BLOCK, enable_fp_fusion = False,
                 )  # fmt: skip
+                q = torch.empty_like(p)
                 _round_kernel[(1,)](
-                    p, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
+                    q, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
                 )
                 torch.cuda.synchronize(device)
-            _TRITON_OK[key] = bool(p.float().eq(1).all().item())
+            _TRITON_OK[key] = bool(
+                torch.isfinite(p.float()).all().item() and q.float().eq(1).all().item()
+            )
         except torch.cuda.OutOfMemoryError:
             return False  # transient: the float32-copy route serves this step, the next one checks again
         except Exception as exc:
@@ -1215,6 +1240,16 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
+def _bump_written_dtensors(optimizer, cpu):
+    """CPU steps write a DTensor's local shard in place, which leaves the DTensor's own version counter unchanged."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    for p in cpu:
+        if _is_dtensor(p):
+            if increment is not None:
+                increment(p)
+            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+
+
 def _lowmem_module():
     try:
         from . import cpu_adamw_lowmem
@@ -1254,12 +1289,11 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
             step.fill_(counter)
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is not None:
-        for p in cpu:
-            for t in (p, _local(p)) if _is_dtensor(p) else (p,):
-                try:
-                    increment(t)
-                except Exception:
-                    pass
+        for p in cpu:  # DTensor wrappers: _bump_written_dtensors
+            try:
+                increment(_local(p))
+            except Exception:
+                pass
     _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
 
 
@@ -1312,6 +1346,7 @@ def _cpu_adamw_step(
     ):
         # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
         _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
+        _bump_written_dtensors(optimizer, cpu)
         return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]
     exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
@@ -1363,13 +1398,7 @@ def _cpu_adamw_step(
         finally:
             shim.state = {}
         _count(optimizer, "_unsloth_sr_cpu_eager_weights", len(cpu))
-    increment = getattr(torch.autograd.graph, "increment_version", None)
-    for p in cpu:
-        if _is_dtensor(p):
-            # The step wrote the local shard: bump the DTensor's own version counter.
-            if increment is not None:
-                increment(p)
-            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+    _bump_written_dtensors(optimizer, cpu)
     done = {id(p) for p in cpu}
     return [p for p in params if id(p) not in done]
 
