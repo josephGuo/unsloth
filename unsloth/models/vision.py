@@ -301,6 +301,7 @@ from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
+    _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
@@ -2114,6 +2115,7 @@ class _CompileDecodeOnRepeat:
     def __init__(self, model):
         self.model = model
         self.compile = False
+        self.eager = False
         self.scopes = contextlib.ExitStack()
         self.prepare_static_cache = model._prepare_static_cache
         self.valid_auto_compile_criteria = model._valid_auto_compile_criteria
@@ -2141,7 +2143,7 @@ class _CompileDecodeOnRepeat:
         return cache
 
     def _criteria(self, *args, **kwargs):
-        if not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
+        if self.eager or not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
             return False
         self.compiled.add(self.batch_size)
         self.scopes.enter_context(unsloth_decode_compile())
@@ -2652,6 +2654,20 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _lora_fold_generate(self, args, kwargs),
             ):
                 return self._old_generate(*args, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
+                raise
+        finally:
+            _clear_generation_caches(self)
+        # Outside the handler: its traceback would keep the failed frames allocated.
+        _generic_decode_graphs.redo_eagerly(self, graphed = False)
+        try:
+            with (
+                _get_inference_mode_context_manager(self),
+                autocaster,
+                _lora_fold_generate(self, args, kwargs, retry = True),
+            ):
+                return self._old_generate(*args, **kwargs)
         finally:
             _clear_generation_caches(self)
 
@@ -2793,6 +2809,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _generic_decode_graphs.redo_eagerly(self, graphed = plan == "graph")
                 _clear_generation_caches(self)
                 _generic_decode_graphs.set_rng_state(rng)
+                if compile_decode:
+                    decode_scope.eager = True
                 with _decode_graphs.eager_scope():
                     output = _run(_eager_scope(), "eager", retry = True)
     finally:
@@ -6437,6 +6455,9 @@ class FastBaseModel:
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
+        if _gguf_packed_offload:
+            # The swap's disk tier reads packed blocks in place from the GGUF this record names.
+            _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)

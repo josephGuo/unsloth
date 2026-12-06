@@ -1507,6 +1507,12 @@ def _tp_lora_parameters(proj, bias = False):
     ):  # as kernels/utils.py get_lora_parameters (get_lora_parameters_bias does not fake quantize)
         W = _fake_quantized(base, W)
     W_quant = getattr(W, "quant_state", None)
+    fp8_scale = _fp8_local_scale(base)
+    if fp8_scale is not None:  # the local float8 shard's own scales (kernels/fp8.py fp8_linear)
+        W_quant = fp8_scale
+        block = getattr(fp8_scale, "block_size", None)
+        if block is not None and getattr(W, "block_size", None) is None:
+            W.block_size = block
     b = None
     rows = proj.__dict__.get("_unsloth_tp_kv_rows")
     if rows is not None and not _is_params4bit(W):
@@ -1555,6 +1561,168 @@ def _is_params4bit(t):
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
+_FP8_DTYPES = {
+    getattr(torch, n)
+    for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+    if hasattr(torch, n)
+}
+_FP8_BYTE_DTYPES = _FP8_DTYPES | (
+    {torch.float8_e8m0fnu} if hasattr(torch, "float8_e8m0fnu") else set()
+)
+_FP8_SCALE_NAMES = ("weight_scale_inv", "weight_scale")
+_FP8_TP_WEIGHT_DTYPES = (torch.float8_e4m3fn,)
+_FP8_TP_SCALE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
+
+
+def _fp8_block_tag(block):
+    return None if block is None or tuple(block) == (128, 128) else list(block)
+
+
+def _tag_fp8_gathered(module, name, tensor):
+    """Gathered whole float8 tensors keep their module's block size, so dequantize does not assume 128 x 128."""
+    scheme = module.__dict__.get("_unsloth_tp_fp8")
+    if scheme is None or name not in ("weight", scheme[0]):
+        return
+    tag = _fp8_block_tag(scheme[2])
+    if tag is not None:
+        tensor.block_size = tag
+
+
+def _fp8_scheme(path, base, weight):
+    """(scale name, kind, block) of a frozen float8 checkpoint weight: kind "block" (FP8Linear's
+    weight_scale_inv grid of block[0] x block[1] tiles), "row" (one scale per output row, (out, 1)) or
+    "tensor" (one scale). Anything else is refused: its scales could not be cut with the weight."""
+    for name in _FP8_SCALE_NAMES:
+        scale = getattr(base, name, None)
+        if scale is not None:
+            break
+    else:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard the fp8 weight of '{path}' ({type(base).__name__}): "
+            f"it has no {' / '.join(_FP8_SCALE_NAMES)}."
+        )
+    if weight.dtype not in _FP8_TP_WEIGHT_DTYPES:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards float8_e4m3fn fp8 weights only; '{path}' is {weight.dtype}, "
+            "which the fused LoRA kernels and the merged export cannot read. Load it in 16-bit or 4-bit."
+        )
+    if not isinstance(scale, torch.Tensor) or scale.dtype not in _FP8_TP_SCALE_DTYPES:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard '{path}.{name}' ({type(scale).__name__}, "
+            f"{getattr(scale, 'dtype', None)}): fp8 scales must be float32 / bfloat16 / float16 (UE8M0 "
+            "scales are not supported)."
+        )
+    out_features, in_features = _logical_shape(weight, base)
+    if scale.numel() == 1:
+        return name, "tensor", None
+    if name == "weight_scale" and tuple(scale.shape) == (out_features, 1):
+        return name, "row", None
+    if name == "weight_scale_inv":
+        block = tuple(int(b) for b in (getattr(base, "block_size", None) or (128, 128)))
+        grid = (-(-out_features // block[0]), -(-in_features // block[1]))
+        if scale.ndim == 2 and tuple(scale.shape) == grid:
+            return name, "block", block
+    raise ValueError(
+        f"Unsloth: tensor parallelism cannot shard '{path}.{name}' of shape {tuple(scale.shape)} for a "
+        f"{out_features} x {in_features} float8 weight: only per-tensor, per-row (out, 1) and block "
+        "(weight_scale_inv with block_size) scales are supported."
+    )
+
+
+def _check_fp8(path, proj, weight, base, tp):
+    """Block alignment of a float8 projection, run before anything is sharded: every rank's rows (column
+    parallel) or columns (row parallel) must start and end on a scale block, so each rank holds whole blocks
+    and the scales are cut exactly where the weight is."""
+    if weight.dtype not in _FP8_DTYPES:
+        return
+    name, kind, block = _fp8_scheme(path, base, weight)
+    if proj.style == KV_REPLICATED:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not replicate float8 key / value heads ('{path}', "
+            "num_key_value_heads < tp); use tp <= num_key_value_heads or a 16-bit / 4-bit load."
+        )
+    if base.__dict__.get("_unsloth_tp_grouped"):
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a float8 grouped linear ('{path}')."
+        )
+    if not isinstance(base._parameters.get(name), nn.Parameter):
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards float8 scales held as parameters; '{path}.{name}' is not one."
+        )
+    if _preloaded(weight) is not None:
+        raise ValueError(
+            f"Unsloth: '{path}' is a float8 weight sharded by sharded_loading, whose scales stay whole; load "
+            "the float8 checkpoint in full (UNSLOTH_TP_SHARDED_LOAD=0) before apply_tensor_parallel."
+        )
+    for what, t in (("weight", weight), (name, base._parameters[name])):
+        if t.requires_grad:
+            raise ValueError(
+                f"Unsloth: tensor parallelism cannot train the fp8 base '{path}.{what}' (its kernels return no "
+                "weight gradient); freeze it (LoRA via get_peft_model) before apply_tensor_parallel."
+            )
+    if kind != "block" or tp <= 1:
+        return
+    out_features, in_features = _logical_shape(weight, base)
+    if proj.style == COLWISE:
+        bad = [p for p in proj.parts if p % tp or (p // tp) % block[0]]
+        if bad:
+            raise ValueError(
+                f"Unsloth: float8 '{path}': output rows {list(proj.parts)} / tp = {tp} are not multiples of the "
+                f"scale block {block[0]}; column sharding would split weight_scale_inv blocks."
+            )
+    elif in_features % tp or (in_features // tp) % block[1]:
+        raise ValueError(
+            f"Unsloth: float8 '{path}': in_features / tp = {in_features / tp:g} is not a multiple of the "
+            f"scale block {block[1]}; row sharding would split weight_scale_inv blocks."
+        )
+
+
+def _shard_fp8_scale(base, weight, style, parts, mesh, rank, tp):
+    """Cut a float8 projection's scales with its weight (whole blocks per rank, checked by _check_fp8)."""
+    name, kind, block = _fp8_scheme("", base, weight)
+    scale = base._parameters[name]  # a Parameter (checked by _check_fp8)
+    if kind == "row" and style == COLWISE:
+        _set_dtensor(base, name, scale, mesh, "shard", parts, 0, rank, tp)
+    elif kind == "block" and tp > 1 and style == COLWISE:
+        _set_dtensor(
+            base, name, scale, mesh, "shard", tuple(p // block[0] for p in parts), 0, rank, tp
+        )
+    elif kind == "block" and tp > 1:
+        _set_dtensor(base, name, scale, mesh, "shard", (scale.shape[1],), 1, rank, tp)
+    else:  # per row (row parallel), per tensor, or tp = 1 (tail blocks unchecked): every rank needs all of it
+        _set_dtensor(base, name, scale, mesh, "replicate")
+    base.__dict__["_unsloth_tp_fp8"] = (name, kind, block)
+
+
+def _fp8_local_scale(base):
+    """This rank's scale of a sharded float8 projection (tagged with its block size), else None."""
+    scheme = base.__dict__.get("_unsloth_tp_fp8")
+    if scheme is None:
+        return None
+    name, _, block = scheme
+    scale = _local(getattr(base, name))
+    # Tagged even at 128 x 128: an untagged one-column shard grid can read as per-channel scales.
+    if block is not None and getattr(scale, "block_size", None) is None:
+        scale.block_size = list(block)
+    return scale
+
+
+def _fp8_gemm(x, W, scale):
+    from ..kernels.fp8 import fp8_linear
+    return fp8_linear(x, W, scale)
+
+
+def _fp8_local_linear(base, x, W, bias):
+    """The float8 base GEMM on this rank's shard: the kernel the one-GPU FP8Linear / FbgemmFp8Linear forward
+    calls, on whole scale blocks. The bias is added in the kernel output's dtype, as that forward does."""
+    scale = _fp8_local_scale(base)
+    block = base.__dict__["_unsloth_tp_fp8"][2]
+    if block is not None and getattr(W, "block_size", None) is None:
+        W.block_size = list(block)
+    out = _fp8_gemm(x, W, scale)
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def _refuse_base(
     path,
     proj_module,
@@ -1582,12 +1750,13 @@ def _refuse_base(
             f"Unsloth: tensor parallelism v1 does not support bitsandbytes 8-bit weights ({path}); load in "
             "4-bit or 16-bit."
         )
-    fp8 = {
-        getattr(torch, n, None)
-        for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
-    }
-    if weight.dtype in fp8 or getattr(base, "weight_scale", None) is not None:
-        raise ValueError(f"Unsloth: tensor parallelism v1 does not support fp8 weights ({path}).")
+    if weight.dtype in _FP8_DTYPES:
+        _fp8_scheme(path, base, weight)
+    elif getattr(base, "weight_scale", None) is not None:
+        raise ValueError(
+            f"Unsloth: tensor parallelism v1 does not support '{path}' ({cls}): it carries a weight_scale "
+            f"but its weight is {weight.dtype}, not float8."
+        )
     if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
         raise ValueError(
             f"Unsloth: tensor parallelism v1 does not support packed MXFP4 weights ({path})."
@@ -3022,6 +3191,10 @@ def _region_finish(module, y):
     return y
 
 
+def _region_views_cleanup_hook(module, args, output):
+    _head_param_views(module, install = False)
+
+
 def _region_post_hook(module, args, output):
     _head_param_views(module, install = False)
     if module.__dict__.get("_unsloth_tp_gathered"):
@@ -3094,6 +3267,8 @@ def _tp_projection_compute(self, x):
         if bias is not None:
             out = out + bias.to(out.dtype)
         out = out.to(input_dtype)
+    elif base.__dict__.get("_unsloth_tp_fp8") is not None:
+        out = _fp8_local_linear(base, x, W, bias)
     elif W.dtype != x.dtype and W.is_floating_point() and not torch.is_autocast_enabled():
         out = _mixed_dtype_linear(x, W, bias)
     else:
@@ -3872,6 +4047,7 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         _is_dtensor(weight)
         or _is_params4bit(weight)
         or not weight.is_floating_point()
+        or weight.dtype in _FP8_DTYPES
         or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
     ):
         return "a quantized or already distributed lm_head"
@@ -4201,6 +4377,7 @@ def apply_tensor_parallel(
             path = f"{region.path}.{proj.name}"
             weight, base = _weight(proj.module)
             _refuse_base(path, proj.module, weight, base, proj.style, tp)
+            _check_fp8(path, proj, weight, base, tp)
             _refuse_adapter(path, proj.module)
             _check_preloaded(path, proj, weight, base, tp_mesh)
             if id(weight) in covered:
@@ -4346,6 +4523,9 @@ def apply_tensor_parallel(
                 module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
+        if region.head_params or region.child_params:
+            # Drops the views on a raising forward too (a checkpoint early stop ends the recompute inside it).
+            module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks are drawn from the ranks' own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
@@ -4490,6 +4670,8 @@ def _shard_projection(region, proj, mesh, rank, tp):
             rank,
             tp,
         )
+        if weight.dtype in _FP8_DTYPES:
+            _shard_fp8_scale(base, weight, proj.style, parts, mesh, rank, tp)
     if base.bias is not None and proj.style != KV_REPLICATED:
         if col:
             if _preloaded(base.bias) is not None:
@@ -4812,7 +4994,20 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
-    full = tensor.full_tensor()
+    if tensor.dtype in _FP8_BYTE_DTYPES:
+        # Float8 codes travel as bytes: gloo has no float8 collectives.
+        DTensor = _dtensor_api()[0]
+        codes = DTensor.from_local(
+            tensor.to_local().view(torch.uint8),
+            tensor.device_mesh,
+            tensor.placements,
+            run_check = False,
+            shape = tensor.shape,
+            stride = tensor.stride(),
+        )
+        full = codes.full_tensor().view(tensor.dtype)
+    else:
+        full = tensor.full_tensor()
     if layout is None and param is not None:
         layout = getattr(param, "_unsloth_tp_parts", None)
         layout = None if layout is None else (*layout[:2], tensor.device_mesh.size(), *layout[2:])
@@ -4836,6 +5031,8 @@ def tp_full_state_dict(model, adapters_only = False):
             embeddings.add(id(weight))
     out = {}
     layouts = _param_layouts(model)
+    # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
+    params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
         for key, value in state.items():
             if (
@@ -4845,7 +5042,13 @@ def tp_full_state_dict(model, adapters_only = False):
                 and id(value) not in embeddings
             ):
                 continue
-            out[key] = _full(value, value, layouts.get(id(value))).detach()
+            param = params.get(key)
+            if (
+                param is None or param.numel() != value.numel()
+            ):  # a collapsed per-tensor scale has no parts
+                param = value
+            layout = layouts.get(id(value), layouts.get(id(param)))
+            out[key] = _full(value, param, layout).detach()
     return out
 
 
