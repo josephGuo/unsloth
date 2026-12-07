@@ -2378,17 +2378,33 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
 
 
 _h3_mirror_vulkan_logged = False
+_image_mirror_vulkan_logged: set[str] = set()
 
 
-def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
-    """Whether a Windows ROCm request for MiniMax-H3 should install the mirror's Vulkan build instead.
+def h3_mirror_vulkan_enabled() -> bool:
+    raw = (os.environ.get("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "auto") or "").strip().lower()
+    return raw not in ("0", "off", "false", "no", "never")
 
-    The pinned mirror release ships no Windows ROCm bundle, so ROCm falls back to the upstream build, which lacks
-    the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Off when the user pins a repo or tag, forces
-    ROCm (``UNSLOTH_SD_CPP_WINDOWS_ROCM=1``), disables the Vulkan fallback, or Vulkan already failed here."""
-    if not _on_windows() or _accelerator_class_of(accelerator) != "rocm":
+
+def _sd_cpp_host_system() -> Optional[str]:
+    if _on_windows():
+        return "Windows"
+    return "Linux" if sys.platform.startswith("linux") else None
+
+
+def mirror_vulkan_preferred(
+    accelerator: Optional[str],
+    card: Optional[str] = None,
+    *,
+    systems: tuple[str, ...] = ("Windows",),
+) -> bool:
+    """Whether a ROCm request on ``systems`` takes the pinned mirror's Vulkan build (it ships no ROCm bundle)."""
+    system = _sd_cpp_host_system()
+    if system not in systems or _accelerator_class_of(accelerator) != "rocm":
         return False
-    if not sd_cpp_vulkan_fallback_enabled() or windows_rocm_build_mode() == "force":
+    if not sd_cpp_vulkan_fallback_enabled() or not h3_mirror_vulkan_enabled():
+        return False
+    if system == "Windows" and windows_rocm_build_mode() == "force":
         return False
     try:
         import platform
@@ -2403,17 +2419,21 @@ def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] =
 
         def _ships(accel: str) -> bool:
             return bool(
-                inst.resolve_release_asset(
-                    names, system = "Windows", machine = machine, accelerator = accel
-                )
+                inst.resolve_release_asset(names, system = system, machine = machine, accelerator = accel)
             )
 
         if _ships("rocm") or not _ships("vulkan"):
             return False
     except Exception as exc:  # noqa: BLE001 -- cannot tell -> keep the request
-        logger.debug("H3 mirror Vulkan check failed: %s", exc)
+        logger.debug("mirror Vulkan check failed: %s", exc)
         return False
     return not accelerator_runtime_failed("vulkan", card)
+
+
+def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
+    """Whether a Windows ROCm request for MiniMax-H3 video takes the mirror's Vulkan build: upstream lacks the H3
+    patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Linux keeps ROCm: upstream still runs H3 video there."""
+    return mirror_vulkan_preferred(accelerator, card, systems = ("Windows",))
 
 
 def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
@@ -2427,6 +2447,40 @@ def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
             "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
             "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
             "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+        )
+    return "vulkan"
+
+
+def family_needs_mirror_build(fam: Any) -> bool:
+    """Whether the pinned tag's upstream base predates ``fam``'s arch marker, so only the mirror builds run it."""
+    marker = getattr(fam, "sd_cpp_arch_marker", None) if fam is not None else None
+    if not marker:
+        return False
+    try:
+        return bool(_installer_module().upstream_fallback_lacks_marker(marker))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("upstream marker check failed: %s", exc)
+        return False
+
+
+def image_family_install_accelerator(
+    accelerator: str,
+    fam: Any,
+    card: Optional[str] = None,
+) -> str:
+    if not family_needs_mirror_build(fam):
+        return accelerator
+    if not mirror_vulkan_preferred(accelerator, card, systems = ("Windows", "Linux")):
+        return accelerator
+    name = str(getattr(fam, "name", "this model"))
+    if name not in _image_mirror_vulkan_logged:
+        _image_mirror_vulkan_logged.add(name)
+        logger.info(
+            "sd_cpp.image_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for %s; the pinned "
+            "release has no ROCm build for this host, and the upstream ROCm build predates %s support "
+            "(UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0 or UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK=0 to keep ROCm)",
+            name,
+            name,
         )
     return "vulkan"
 
@@ -3409,14 +3463,16 @@ def _offload_vae_flags(
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal only the VAE
-    moves to the GPU, its tile sized from the host RAM left after the weights. Otherwise (other
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal the VAE moves
+    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it when
+    ``metal_te_fits``. Otherwise (other
     accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
+    whole: tuple = ()
     metal = _offload_on_apple_metal(klass)
     if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
         binary
@@ -3432,14 +3488,12 @@ def _offload_vae_flags(
         except Exception:  # noqa: BLE001
             vae = None
         # Vulkan whole decode only on sd.cpp#113 builds: without it, gfx1151 runs it 2-3x slower than 1024 px tiles.
-        gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
-            limit,
-            vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(
-                family, "metal" if metal else klass, binary
-            ),
-        )
-    te_gpu = bool(gpu_tile) and not metal and sd_cpp_args_mod.gpu_te_fits(limit)
+        whole = sd_cpp_args_mod.whole_vae_tiles(family, "metal" if metal else klass, binary)
+        gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(limit, vae, whole_tiles = whole)
+    if metal:
+        te_gpu = sd_cpp_args_mod.metal_te_fits(family, limit, vae, gpu_tile, whole)
+    else:
+        te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
         f"the card, {gpu_tile} px tiles" if gpu_tile else "the CPU",
@@ -3893,6 +3947,12 @@ class SdCppDiffusionBackend:
             card,
         )
 
+    def _load_accelerator(self) -> str:
+        card = self._loading_card
+        return image_family_install_accelerator(
+            self._resolved_accelerator(card), self._loading_family, card
+        )
+
     def _resolve_engine(self) -> SdCppEngine:
         """The SdCppEngine, installing the binary on first use. Raises if unusable."""
         if self._engine is not None and self._engine.is_available():
@@ -3904,7 +3964,7 @@ class SdCppDiffusionBackend:
         # Host accelerator, never cpu: this is also the one-shot fallback, and asking for CPU there reinstalls the plain bundle over a working GPU build.
         binary = ensure_sd_cpp_binary(
             allow_install = _install_allowed() and not _tree_in_use(self),
-            accelerator = self._resolved_accelerator(self._loading_card),
+            accelerator = self._load_accelerator(),
         )
         if not binary:
             raise RuntimeError("sd-cli (stable-diffusion.cpp) binary is unavailable.")
@@ -3927,7 +3987,7 @@ class SdCppDiffusionBackend:
         """An injected engine forces one-shot for tests; a lazily cached fallback engine does not."""
         if self._engine_injected and self._engine is not None:
             return "oneshot", None, self._resolve_engine()
-        accelerator = self._resolved_accelerator(self._loading_card)
+        accelerator = self._load_accelerator()
         # Upgrades replace running binaries (ETXTBSY / Windows locks): defer until teardown.
         upgrade_pending = _tree_in_use(self) or _managed_tree_in_use()
         self._deferred_accelerator_install = upgrade_pending
@@ -3958,7 +4018,7 @@ class SdCppDiffusionBackend:
         if not _install_allowed():
             return server_binary
         try:
-            accelerator = self._resolved_accelerator(self._loading_card)
+            accelerator = self._load_accelerator()
             # Judge the tree by its binary (sd-cli on serverless installs) or every deferred load reinstalls.
             probe = server_binary or find_sd_cpp_binary()
             if probe is None or not _accelerator_changed(probe, accelerator):
@@ -3980,7 +4040,7 @@ class SdCppDiffusionBackend:
         upgraded = self._upgrade_server_after_teardown(server_binary)
         running = upgraded if mode == "server" else getattr(engine, "binary", None)
         if running and not usable_or_recorded_failure(
-            running, self._resolved_accelerator(self._loading_card), self._loading_card
+            running, self._load_accelerator(), self._loading_card
         ):
             raise RuntimeError(
                 "the sd.cpp build in the managed tree is recorded as failing on this host "
@@ -4464,7 +4524,7 @@ class SdCppDiffusionBackend:
                     with _tree_reader(server_binary, cancel_event):
                         refreshed = ensure_sd_server_binary(
                             allow_install = False,
-                            accelerator = self._resolved_accelerator(self._loading_card),
+                            accelerator = self._load_accelerator(),
                         )
                         if refreshed and refreshed != server_binary:
                             logger.info(
@@ -4554,9 +4614,7 @@ class SdCppDiffusionBackend:
                         # Keep the fallback engine, or sd_accelerator is None and generation rejects it.
                         fallback: Optional[SdCppEngine] = None
                         cached = getattr(self._engine, "binary", None)
-                        if cached and _installed_accelerator_of(
-                            cached
-                        ) != self._resolved_accelerator(self._loading_card):
+                        if cached and _installed_accelerator_of(cached) != self._load_accelerator():
                             # The failure just recorded can move the preferred build off a cached sd-cli.
                             self._engine = None
                         try:
