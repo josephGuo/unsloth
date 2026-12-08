@@ -2712,10 +2712,61 @@ def _amd_smi_ids_for_hip_ids(hip_ids: Optional[list[int]]) -> Optional[list[int]
     return [hip_to_smi[hip_id] for hip_id in hip_ids]
 
 
+_rocm_amd_smi_count_lock = threading.Lock()
+_rocm_amd_smi_count_cache: Optional[tuple[float, Optional[int], Optional[int], Optional[tuple]]] = (
+    None
+)
+
+
+def _rocm_amd_smi_physical_count() -> Optional[int]:
+    """Share the count across polls and retry failures on the HIP ID map's TTL."""
+    global _rocm_amd_smi_count_cache
+    from . import amd
+
+    static_gen = amd._static_generation()
+    topology = _linux_amd_pci_topology()
+    with _rocm_amd_smi_count_lock:
+        cached = _rocm_amd_smi_count_cache
+        if (
+            cached is None
+            or cached[2] != static_gen
+            or (topology is not None and cached[3] != topology)
+            or (cached[1] is None and time.monotonic() - cached[0] >= amd._HIP_ID_MAP_NONE_TTL_S)
+        ):
+            cached = _rocm_amd_smi_count_cache = (
+                time.monotonic(),
+                amd.get_physical_gpu_count(),
+                static_gen,
+                topology,
+            )
+    return cached[1]
+
+
+def _rocm_unmasked_inventory_mismatch(*, check_sysfs: bool = False) -> bool:
+    if not IS_ROCM or _rocm_visibility_mask_active():
+        return False
+    runtime_count = _torch_get_physical_gpu_count()
+    if runtime_count is None:
+        return False
+    if check_sysfs:
+        # DRM sysfs can still include cards filtered out of both HIP and amd-smi.
+        topology = _linux_amd_pci_topology()
+        if topology is not None and len(topology) > runtime_count:
+            return True
+    physical_count = _rocm_amd_smi_physical_count()
+    if physical_count is None and platform.system() == "Linux":
+        pci_ids = _rocm_kfd_gpu_pci_ids()
+        if pci_ids:
+            physical_count = len(pci_ids)
+    return physical_count is not None and runtime_count != physical_count
+
+
 def _smi_visible_utilization(parent_visible_spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """SMI visible-GPU utilization keyed by the parent's ids. amd-smi filters by its own gpu ids, not HIP's, so translate when the mapping is readable."""
     ids = parent_visible_spec["numeric_ids"]
     smi_ids = _amd_smi_ids_for_hip_ids(ids) if IS_ROCM and ids else None
+    if IS_ROCM and ids and smi_ids is None and _rocm_unmasked_inventory_mismatch():
+        return None
     result = _smi_query(
         "get_visible_gpu_utilization",
         ids if smi_ids is None else smi_ids,
@@ -5313,7 +5364,11 @@ def get_gpu_utilization() -> Dict[str, Any]:
                     vram_used_gb_aggregate = _win_aggregate,
                 )
 
-        if IS_ROCM and platform.system() == "Linux":
+        if (
+            IS_ROCM
+            and platform.system() == "Linux"
+            and not _rocm_unmasked_inventory_mismatch(check_sysfs = True)
+        ):
             _linux_used, _linux_total = _rocm_linux_sysfs_vram_gb()
             if _linux_used is not None and _linux_total is not None:
                 _linux_util = _rocm_linux_sysfs_gpu_busy_pct()
@@ -5782,6 +5837,43 @@ _ROCM_DISCRETE_ONLY_ARCHES = frozenset(
 )
 
 
+_KFD_TOPOLOGY_NODES = "/sys/class/kfd/kfd/topology/nodes"
+_DRI_DIR = "/dev/dri"
+
+
+def _rocm_kfd_render_nodes_openable() -> bool:
+    """KFD order matches HIP only when every AMD render node opens."""
+    try:
+        entries = sorted((int(e), e) for e in os.listdir(_KFD_TOPOLOGY_NODES) if e.isdigit())
+    except OSError:
+        return False
+    for _node, entry in entries:
+        try:
+            with open(
+                os.path.join(_KFD_TOPOLOGY_NODES, entry, "properties"), encoding = "utf-8"
+            ) as fh:
+                props = fh.read()
+        except (OSError, UnicodeDecodeError):
+            return False
+        simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
+        if simd is None or int(simd.group(1)) <= 0:
+            continue
+        if not re.search(r"\bvendor_id\s+%d\b" % _AMD_PCI_VENDOR_ID, props):
+            continue
+        minor = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
+        if minor is None or int(minor.group(1)) <= 0:
+            return False
+        try:
+            fd = os.open(
+                os.path.join(_DRI_DIR, f"renderD{int(minor.group(1))}"),
+                os.O_RDWR | getattr(os, "O_CLOEXEC", 0),
+            )
+        except OSError:
+            return False
+        os.close(fd)
+    return True
+
+
 def _rocm_context_free_visible_devices() -> list[Dict[str, Any]]:
     """Linux ROCm per-device VRAM from KFD topology + DRM sysfs, joined by PCI address, with no torch call. Empty under
     any visibility mask, a KFD reader disagreement, a shared PCI address or a KFD address with no amdgpu device (a
@@ -5802,6 +5894,8 @@ def _rocm_context_free_visible_devices() -> list[Dict[str, Any]]:
         logger.debug("KFD gfx target read failed: %s", e)
         return []
     if targets is None or len(targets) != len(pci_ids):
+        return []
+    if not _rocm_kfd_render_nodes_openable():
         return []
     vram_by_pci = _rocm_linux_sysfs_vram_by_pci_gb()
     devices = []
@@ -7223,6 +7317,7 @@ def auto_select_gpu_ids(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
@@ -7250,7 +7345,7 @@ def auto_select_gpu_ids(
         required_gb = float(required_override_gb)
         estimate_metadata = {
             "mode": "inference" if training_type is None else "training",
-            "model_size_source": "override",
+            "model_size_source": required_override_source,
             "required_gb": round(required_gb, 3),
         }
     metadata.update(estimate_metadata)
@@ -7436,6 +7531,7 @@ def prepare_gpu_selection(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
@@ -7466,6 +7562,7 @@ def prepare_gpu_selection(
         gradient_checkpointing = gradient_checkpointing,
         optimizer = optimizer,
         required_override_gb = required_override_gb,
+        required_override_source = required_override_source,
         max_gpus = max_gpus,
     )
     return selected_gpu_ids, metadata
@@ -7833,12 +7930,15 @@ def _nvidia_inference_devices() -> list[Dict[str, Any]]:
 
 
 def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
-    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope."""
+    """nvidia-smi only: a CUDA context would pin VRAM; amd-smi cannot prove HIP memory scope. A ROCm
+    llama.cpp without ROCm torch asks llama-server itself (#22093)."""
     try:
         llama_backend = _installed_llama_backend()
     except Exception as e:
         logger.debug("Could not read the installed llama.cpp backend: %s", e)
         return None
+    if llama_backend == "rocm" and _backend_label(get_device()) != "rocm":
+        return _hip_llama_inference_gpu_info()
     if llama_backend != "cuda" or _backend_label(get_device()) == "cuda":
         return None
     try:
@@ -7852,6 +7952,39 @@ def get_cross_vendor_inference_gpu_info() -> Optional[Dict[str, Any]]:
     return {
         "available": True,
         "backend": llama_backend,
+        "backend_cuda_visible_devices": None,
+        "parent_visible_gpu_ids": [],
+        "devices": devices,
+        "index_kind": "physical",
+    }
+
+
+def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
+    """The cards a ROCm llama-server runs on when no ROCm torch can list them (chat-only install),
+    from its own --list-devices; None when that inventory does not apply."""
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        rows = LlamaCppBackend.hip_device_inventory(display = True)
+    except Exception as e:
+        logger.debug("ROCm llama.cpp device query failed: %s", e)
+        return None
+    if not rows:
+        return None
+    # Windows HIP reports free near total whatever else is resident, so usage stays unknown there.
+    usage_known = sys.platform != "win32"
+    devices = [
+        _smi_inference_device(
+            row["index"],
+            row["index"],
+            row["name"],
+            round(row["total_mib"] / 1024, 2),
+            round((row["total_mib"] - row["free_mib"]) / 1024, 2) if usage_known else None,
+        )
+        for row in rows
+    ]
+    return {
+        "available": True,
+        "backend": "rocm",
         "backend_cuda_visible_devices": None,
         "parent_visible_gpu_ids": [],
         "devices": devices,
