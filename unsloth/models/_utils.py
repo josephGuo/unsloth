@@ -554,6 +554,8 @@ def apply_unsloth_gradient_checkpointing(use_gradient_checkpointing, max_seq_len
 # Models that break with flex_attention as the global attention implementation: GPT-OSS inference (wrong decode outputs), Mllama (BlockMask Q_LEN != KV_LEN on decode), NemotronH (hybrid Mamba-2), Gemma3N (timm vision wrappers), ModernBERT (CUDA illegal access on B200).
 _FLEX_EXCLUDED_MODELS = ("gpt_oss", "mllama", "nemotron_h", "modernbert")
 _FLEX_PREFERRED_MODELS = ("gemma3", "gemma3_text", "shieldgemma2")
+# Interface-based but leave _supports_flex_attn unset; verified to train under flex.
+_FLEX_EXPLICIT_OPT_IN_MODELS = ("qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text")
 _SDPA_EXCLUDED_MODELS = ("gpt_oss", "deepseek_v4")
 # The loader forces supports_sdpa=False for these, whose bundled SDPA modules are wrong; kept here so _is_sdpa_excluded can honor them without a loader -> _utils cycle. Matched as substrings of a comma-joined string, so "gemma3," matches gemma3 but not gemma3n.
 DISABLE_SDPA_MODEL_NAMES = [
@@ -813,10 +815,31 @@ _PACKED_VARLEN_OVER_FLEX_ENV_VAR = "UNSLOTH_PACKED_VARLEN_OVER_FLEX"
 _EXPLICIT_FLEX_ATTR = "_unsloth_explicit_flex_attention"
 
 
+def _decoder_requests_flex(requested_attn_implementation, config):
+    """True when an explicit request puts the decoder (not only a vision tower) on flex_attention."""
+    requested = requested_attn_implementation
+    if requested == "flex_attention":
+        return True
+    if not isinstance(requested, dict):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is not None:
+        for field_name, child_config in _config_items(config):
+            if (
+                isinstance(field_name, str)
+                and field_name.endswith("_config")
+                and _is_same_config(child_config, text_config)
+                and field_name in requested
+            ):
+                return requests_flex_attention(requested[field_name])
+    return requests_flex_attention(requested.get(""))
+
+
 def requests_flex_attention(requested_attn_implementation):
     requested = requested_attn_implementation
     return requested == "flex_attention" or (
-        isinstance(requested, dict) and "flex_attention" in requested.values()
+        isinstance(requested, dict)
+        and any(requests_flex_attention(value) for value in requested.values())
     )
 
 
@@ -1881,10 +1904,11 @@ def _supports_flex_attention(
     model_type,
     dtype = None,
     automatic = True,
+    assume_flag = False,
 ):
     if os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") == "0":
         return False
-    if not getattr(model_class, "_supports_flex_attn", False):
+    if not assume_flag and not getattr(model_class, "_supports_flex_attn", False):
         return False
     if _is_flex_excluded(model_type):
         return False
@@ -2653,9 +2677,21 @@ def _get_text_only_config(model_config, model_name):
         pass
     # Carry over quantization_config; copy first, since get_text_config() shares the parent's object.
     qc = getattr(model_config, "quantization_config", None)
+    copied = False
     if qc is not None and getattr(text_config, "quantization_config", None) is None:
         text_config = copy.copy(text_config)
+        copied = True
         text_config.quantization_config = _remap_text_only_skip_modules(qc)
+    # FP8 tables recorded by a saved ModelOpt MIXED_PRECISION load (modelopt_nvfp4); names are remapped there.
+    tables = getattr(model_config, "unsloth_fp8_embedding_tables", None)
+    if (
+        isinstance(tables, (list, tuple))
+        and tables
+        and getattr(text_config, "unsloth_fp8_embedding_tables", None) is None
+    ):
+        if not copied:
+            text_config = copy.copy(text_config)
+        text_config.unsloth_fp8_embedding_tables = list(tables)
     return text_config
 
 
@@ -3382,7 +3418,46 @@ def resolve_attention_implementation(
     )
     # Before the ladder, since every branch below reads supports_flex_attention.
     prefers_flex_for_head_dim = _prefers_flex_for_head_dim(config)
-    if prefers_flex_for_head_dim and not supports_flex_attention:
+    # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
+    # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
+    # carry the interface markers yet only take eager).
+    explicit_flex_opt_in = False
+    explicit_flex_refused = False
+    if not automatic_flex and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS:
+        flex_enabled = (
+            os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+            and _flex_attention_gpu_is_supported()
+        )
+        reason = None
+        if not flex_enabled:
+            reason = "a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+        elif _decoder_requests_flex(requested_attn_implementation, config):
+            # Vision-only flex skips these: the decoder's dropout and head_dim 256 kernel do not apply.
+            if not _supports_flex_attention(
+                model_class, config, model_type, dtype, automatic = False, assume_flag = True
+            ):
+                reason = "attention dropout, or a PyTorch build without flex_attention"
+            elif not _flex_preferred_fits(config, dtype):
+                # Below that shared memory the head_dim 256 flex backward is wrong (#14439).
+                reason = (
+                    "this GPU lacks the shared memory for its head_dim flex kernel in this dtype"
+                )
+        explicit_flex_opt_in = reason is None
+        explicit_flex_refused = reason is not None
+        if explicit_flex_refused:
+            message = (
+                f"Unsloth: {model_type_name} cannot use flex_attention here ({reason}). "
+                'Use attn_implementation = "sdpa".'
+            )
+            # An earlier load's class flag would let transformers accept this one; refuse at load as it would.
+            if getattr(model_class, "_supports_flex_attn", False):
+                raise ValueError(message)
+            print(message)
+    if (
+        (prefers_flex_for_head_dim or explicit_flex_opt_in)
+        and not explicit_flex_refused
+        and not supports_flex_attention
+    ):
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
@@ -12271,9 +12346,11 @@ def finish_block_swap_load(
     model,
     state,
     prefetch_depth = 2,
+    auto = False,
 ):
     """Install the swap over the layers `begin_block_swap_load` moved, once the loader is done
-    patching (their host copies are what the slot pool streams)."""
+    patching (their host copies are what the slot pool streams). `auto`: the count came from
+    offload_layers = "auto", so get_peft_model may re-plan it once the adapters are known."""
     if state is None or getattr(state, "layers", None) is None or not state.indices:
         return None
     head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
@@ -12299,6 +12376,8 @@ def finish_block_swap_load(
     )
     state.layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if auto and swapper is not None:
+        model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
 
 
@@ -13800,6 +13879,95 @@ def _auto_block_swap_indices(
     return indices
 
 
+def _wrapper_chain(model):
+    """`model` and the models it wraps (PeftModel -> LoraModel -> the HF model), outermost first."""
+    chain, seen = [], set()
+    while model is not None and id(model) not in seen and hasattr(model, "__dict__"):
+        chain.append(model)
+        seen.add(id(model))
+        inner = model.__dict__.get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("base_model")
+        if inner is None:
+            inner = model.__dict__.get("_modules", {}).get("model")
+        model = inner
+    return chain
+
+
+def _replan_load_auto_offload_for_adapters(model, swapper):
+    """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
+    every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
+    only), bring back to the GPU the layers the smaller reserve no longer needs. Never moves more layers out, and
+    keeps the load-time plan when the restore does not fit or nothing would come back."""
+    # The load marked the HF model; get_peft_model hands its PEFT wrapper. Clear the mark wherever it lives.
+    chain = _wrapper_chain(model)
+    depth = next(
+        (
+            m.__dict__["_unsloth_offload_layers_load_auto"]
+            for m in chain
+            if "_unsloth_offload_layers_load_auto" in m.__dict__
+        ),
+        None,
+    )
+    for m in chain:
+        m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if (
+        depth is None
+        # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
+        or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
+        or getattr(model, "peft_config", None) is None
+        or auto_swap_indices is None
+        or estimate_training_reserve_bytes is None
+        or not torch.cuda.is_available()
+    ):
+        return swapper
+    old = list(getattr(swapper, "indices", None) or ())
+    if not old:
+        return swapper
+    layers = find_decoder_layers(model)
+    plan_depth = auto_plan_depth(depth)
+    reserve, _ = _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)
+    restore = _offload_restore_bytes(swapper)
+    free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
+    if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        return swapper
+    # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
+    per_layer = max(1, swapper.host_bytes() // len(old))
+    short = max(reserve - (f - restore.get(device, 0)) for device, f in free.items())
+    want = 0 if short <= 0 else -(-short // per_layer) + int(plan_depth)
+    if want > len(old) - 2:
+        return swapper
+
+    def point_at(swap):
+        # Every wrapper level that named the old swapper names the new one, so none keeps a removed swap.
+        layers._unsloth_block_swap = swap
+        for m in chain:
+            if m is model or "_unsloth_block_swap" in m.__dict__:
+                m._unsloth_block_swap = swap
+        return swap
+
+    swapper.remove()
+    point_at(None)
+    del swapper
+    try:
+        indices = _auto_block_swap_indices(model, plan_depth)
+        indices = old if len(indices) >= len(old) else indices
+        swapper = point_at(_attach_block_swap(model, indices, depth) if indices else None)
+    except Exception as e:
+        # remove() brought every layer back: put the load-time plan back.
+        print(f"Unsloth: offload_layers = 'auto' kept the load-time plan ({e}).")
+        return point_at(_attach_block_swap(model, old, depth))
+    new = len(getattr(swapper, "indices", None) or ())
+    if new < len(old):
+        # The trainer may still move more out for its real batch (re-planned layers are an "auto" plan).
+        model._unsloth_offload_layers_auto = depth
+        print(
+            f"Unsloth: offload_layers = 'auto' re-planned for the LoRA adapters: {len(old)} -> {new} of "
+            f"{len(layers)} decoder layers in host RAM."
+        )
+    return swapper
+
+
 def install_block_swap(
     model,
     offload_layers = 0,
@@ -13820,6 +13988,11 @@ def install_block_swap(
             "nothing to save and the slot pool runs dry mid-forward."
         )
     if existing is not None:
+        # get_peft_model passes 0 when the caller named no count.
+        if offload_layers in (None, "auto") or (
+            offload_layers == 0 and not isinstance(offload_layers, bool)
+        ):
+            return _replan_load_auto_offload_for_adapters(model, existing)
         return existing
     if getattr(model, "vllm_engine", None) is not None:
         raise ValueError(
