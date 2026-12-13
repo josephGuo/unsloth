@@ -548,6 +548,7 @@ export const pl = {
       requestEditsPrompt: "Edytuj {name}: ",
       preview: "Podgląd",
       source: "Źródło",
+      changes: "Zmiany",
       viewMode: "Widok pliku",
       runAgain: "Uruchom ponownie",
       console: "Konsola",
@@ -1045,6 +1046,11 @@ export const pl = {
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
+    sortAndFilter: "Sortuj i filtruj",
+    allTypes: "Wszystkie typy",
+    editedOnly: "Tylko edytowane pliki",
+    edited: "Edytowano",
+    resultCount: "{count} z {total}",
   },
   welcome: {
     goodToSeeYou: "Miło Cię widzieć",
@@ -1849,6 +1855,10 @@ export const pl = {
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",
+        },
+        openChatFiles: {
+          label: "Pliki czatu",
+          description: "Pokaż pliki w tym czacie",
         },
         logOut: {
           label: "Wyloguj się",
@@ -5942,6 +5952,11 @@ export const pl = {
     deleteBody: "Czaty pozostaną w historii, ale {name} nie będzie już w nich odpowiadać.",
     deleted: "Usunięto {name}",
     deleteFailed: "Nie udało się usunąć postaci",
+    deleteManyTitle: "Usunąć postacie ({count})?",
+    deleteManyBody: "Czaty pozostaną w historii, ale te postacie nie będą już w nich odpowiadać.",
+    deletedMany: "Usunięto postacie: {count}",
+    selectCharacter: "Zaznacz {name}",
+    clearSelection: "Wyczyść zaznaczenie",
     allCharacters: "Wszystkie postacie",
     notFound: "Ta postać już nie istnieje.",
     profile: {

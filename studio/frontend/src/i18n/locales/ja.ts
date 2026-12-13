@@ -525,6 +525,7 @@ export const ja = {
       requestEditsPrompt: "{name} を編集: ",
       preview: "プレビュー",
       source: "ソース",
+      changes: "変更点",
       viewMode: "ファイル表示",
       runAgain: "再実行",
       console: "コンソール",
@@ -940,6 +941,11 @@ export const ja = {
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",
+    sortAndFilter: "並べ替えとフィルター",
+    allTypes: "すべての種類",
+    editedOnly: "編集したファイルのみ",
+    edited: "編集済み",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "お会いできてうれしいです",
@@ -1692,6 +1698,10 @@ export const ja = {
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",
+        },
+        openChatFiles: {
+          label: "チャットのファイル",
+          description: "このチャットのファイルを表示します",
         },
         logOut: {
           label: "ログアウト",
@@ -5485,6 +5495,11 @@ export const ja = {
     deleteBody: "チャットは履歴に残りますが、{name} はそこで返信できなくなります。",
     deleted: "{name} を削除しました",
     deleteFailed: "キャラクターを削除できませんでした",
+    deleteManyTitle: "{count} 件のキャラクターを削除しますか？",
+    deleteManyBody: "チャットは履歴に残りますが、これらのキャラクターはそこで返信できなくなります。",
+    deletedMany: "{count} 件のキャラクターを削除しました",
+    selectCharacter: "{name} を選択",
+    clearSelection: "選択を解除",
     allCharacters: "すべてのキャラクター",
     notFound: "このキャラクターはもう存在しません。",
     profile: {

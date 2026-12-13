@@ -548,6 +548,7 @@ export const uk = {
       requestEditsPrompt: "Відредагуй {name}: ",
       preview: "Попередній перегляд",
       source: "Вихідний код",
+      changes: "Зміни",
       viewMode: "Вигляд файлу",
       runAgain: "Запустити знову",
       console: "Консоль",
@@ -1043,6 +1044,11 @@ export const uk = {
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
+    sortAndFilter: "Сортування й фільтр",
+    allTypes: "Усі типи",
+    editedOnly: "Лише змінені файли",
+    edited: "Змінено",
+    resultCount: "{count} з {total}",
   },
   welcome: {
     goodToSeeYou: "Радий вас бачити",
@@ -1846,6 +1852,10 @@ export const uk = {
         openMcpServers: {
           label: "Сервери MCP",
           description: "Налаштувати сервери MCP для цього чату",
+        },
+        openChatFiles: {
+          label: "Файли чату",
+          description: "Показати файли цього чату",
         },
         logOut: {
           label: "Вийти",
@@ -5930,6 +5940,11 @@ export const uk = {
     deleteBody: "Чати залишаться в історії, але {name} більше не зможе в них відповідати.",
     deleted: "Видалено: {name}",
     deleteFailed: "Не вдалося видалити персонажа",
+    deleteManyTitle: "Видалити персонажів ({count})?",
+    deleteManyBody: "Чати залишаться в історії, але ці персонажі більше не зможуть у них відповідати.",
+    deletedMany: "Видалено персонажів: {count}",
+    selectCharacter: "Вибрати {name}",
+    clearSelection: "Зняти виділення",
     allCharacters: "Усі персонажі",
     notFound: "Цього персонажа більше не існує.",
     profile: {

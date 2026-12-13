@@ -4511,6 +4511,7 @@ _TRAINING_ENV_TOGGLES = (
     ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
     ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
     ("nvtx_ranges", "UNSLOTH_NVTX"),
+    ("fp8_experts_keep_sm80", "UNSLOTH_FP8_EXPERTS_KEEP_SM80"),
 )
 
 
@@ -5402,6 +5403,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     trainer.gguf_file = config.get("gguf_file") or None
     trainer.lora_base_precision = config.get("lora_base_precision") or "default"
     trainer.qat_scheme = config.get("qat_scheme") or None
+    trainer.qat_distill = config.get("qat_distill")
     trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))

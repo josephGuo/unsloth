@@ -524,6 +524,7 @@ export const hi = {
       requestEditsPrompt: "{name} में बदलाव करें: ",
       preview: "प्रीव्यू",
       source: "सोर्स",
+      changes: "बदलाव",
       viewMode: "फ़ाइल व्यू",
       runAgain: "फिर से चलाएँ",
       console: "कंसोल",
@@ -940,6 +941,11 @@ export const hi = {
     showInChat: "चैट में दिखाएँ",
     download: "{name} डाउनलोड करें",
     saveFailed: "{name} सहेजा नहीं जा सका।",
+    sortAndFilter: "क्रम और फ़िल्टर",
+    allTypes: "सभी प्रकार",
+    editedOnly: "केवल संपादित फ़ाइलें",
+    edited: "संपादित",
+    resultCount: "{total} में से {count}",
   },
   welcome: {
     goodToSeeYou: "आपको देखकर अच्छा लगा",
@@ -1706,6 +1712,10 @@ export const hi = {
         openMcpServers: {
           label: "MCP सर्वर",
           description: "इस चैट के लिए MCP सर्वर कॉन्फ़िगर करें",
+        },
+        openChatFiles: {
+          label: "चैट फ़ाइलें",
+          description: "इस चैट की फ़ाइलें दिखाएँ",
         },
         logOut: {
           label: "लॉग आउट",
@@ -5561,6 +5571,11 @@ export const hi = {
     deleteBody: "उनकी चैट आपके इतिहास में रहेंगी, लेकिन {name} उनमें अब जवाब नहीं दे पाएगा।",
     deleted: "{name} हटाया गया",
     deleteFailed: "किरदार हटाया नहीं जा सका",
+    deleteManyTitle: "{count} किरदार हटाएँ?",
+    deleteManyBody: "उनकी चैट आपके इतिहास में रहेंगी, लेकिन ये किरदार उनमें अब जवाब नहीं दे पाएँगे।",
+    deletedMany: "{count} किरदार हटाए गए",
+    selectCharacter: "{name} चुनें",
+    clearSelection: "चयन हटाएँ",
     allCharacters: "सभी किरदार",
     notFound: "यह किरदार अब मौजूद नहीं है।",
     profile: {

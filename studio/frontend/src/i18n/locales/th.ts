@@ -529,6 +529,7 @@ export const th = {
       requestEditsPrompt: "แก้ไข {name}: ",
       preview: "ตัวอย่าง",
       source: "ซอร์ส",
+      changes: "การเปลี่ยนแปลง",
       viewMode: "มุมมองไฟล์",
       runAgain: "เรียกใช้อีกครั้ง",
       console: "คอนโซล",
@@ -989,6 +990,11 @@ export const th = {
     showInChat: "แสดงในแชท",
     download: "ดาวน์โหลด {name}",
     saveFailed: "ไม่สามารถบันทึก {name} ได้",
+    sortAndFilter: "จัดเรียงและกรอง",
+    allTypes: "ทุกประเภท",
+    editedOnly: "เฉพาะไฟล์ที่แก้ไข",
+    edited: "แก้ไขแล้ว",
+    resultCount: "{count} จาก {total}",
   },
   welcome: {
     goodToSeeYou: "ยินดีที่ได้พบคุณ",
@@ -1765,6 +1771,10 @@ export const th = {
         openMcpServers: {
           label: "เซิร์ฟเวอร์ MCP",
           description: "กำหนดค่าเซิร์ฟเวอร์ MCP สำหรับแชทนี้",
+        },
+        openChatFiles: {
+          label: "ไฟล์ในแชต",
+          description: "แสดงไฟล์ในแชตนี้",
         },
         logOut: {
           label: "ออกจากระบบ",
@@ -5658,6 +5668,11 @@ export const th = {
     deleteBody: "แชทของตัวละครนี้ยังอยู่ในประวัติ แต่ {name} จะตอบในแชทเหล่านั้นไม่ได้อีก",
     deleted: "ลบ {name} แล้ว",
     deleteFailed: "ลบตัวละครไม่ได้",
+    deleteManyTitle: "ลบตัวละคร {count} ตัวหรือไม่",
+    deleteManyBody: "แชทยังอยู่ในประวัติ แต่ตัวละครเหล่านี้จะตอบในแชทเหล่านั้นไม่ได้อีก",
+    deletedMany: "ลบตัวละคร {count} ตัวแล้ว",
+    selectCharacter: "เลือก {name}",
+    clearSelection: "ล้างการเลือก",
     allCharacters: "ตัวละครทั้งหมด",
     notFound: "ตัวละครนี้ไม่มีอยู่แล้ว",
     profile: {

@@ -527,6 +527,7 @@ export const zhTW = {
       requestEditsPrompt: "編輯 {name}：",
       preview: "預覽",
       source: "原始碼",
+      changes: "變更",
       viewMode: "檔案檢視",
       runAgain: "重新執行",
       console: "主控台",
@@ -984,6 +985,11 @@ export const zhTW = {
     showInChat: "在聊天中顯示",
     download: "下載 {name}",
     saveFailed: "無法儲存 {name}。",
+    sortAndFilter: "排序與篩選",
+    allTypes: "所有類型",
+    editedOnly: "僅已編輯的檔案",
+    edited: "已編輯",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "很高興見到您",
@@ -1750,6 +1756,10 @@ export const zhTW = {
         openMcpServers: {
           label: "MCP 伺服器",
           description: "為此聊天設定 MCP 伺服器",
+        },
+        openChatFiles: {
+          label: "聊天檔案",
+          description: "顯示此聊天中的檔案",
         },
         logOut: {
           label: "登出",
@@ -5602,6 +5612,11 @@ export const zhTW = {
     deleteBody: "相關聊天會保留在記錄中，但 {name} 將無法再於其中回覆。",
     deleted: "已刪除 {name}",
     deleteFailed: "無法刪除角色",
+    deleteManyTitle: "要刪除 {count} 個角色嗎？",
+    deleteManyBody: "相關聊天會保留在記錄中，但這些角色將無法再於其中回覆。",
+    deletedMany: "已刪除 {count} 個角色",
+    selectCharacter: "選取 {name}",
+    clearSelection: "清除選取",
     allCharacters: "所有角色",
     notFound: "這個角色已不存在。",
     profile: {

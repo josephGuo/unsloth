@@ -549,6 +549,7 @@ export const nl = {
       requestEditsPrompt: "{name} bewerken: ",
       preview: "Voorbeeld",
       source: "Bron",
+      changes: "Wijzigingen",
       viewMode: "Bestandsweergave",
       runAgain: "Opnieuw uitvoeren",
       console: "Console",
@@ -1047,6 +1048,11 @@ export const nl = {
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",
+    sortAndFilter: "Sorteren en filteren",
+    allTypes: "Alle typen",
+    editedOnly: "Alleen bewerkte bestanden",
+    edited: "Bewerkt",
+    resultCount: "{count} van {total}",
   },
   welcome: {
     goodToSeeYou: "Fijn je te zien",
@@ -1853,6 +1859,10 @@ export const nl = {
         openMcpServers: {
           label: "MCP-servers",
           description: "MCP-servers voor deze chat configureren",
+        },
+        openChatFiles: {
+          label: "Chatbestanden",
+          description: "De bestanden in deze chat tonen",
         },
         logOut: {
           label: "Uitloggen",
@@ -5938,6 +5948,11 @@ export const nl = {
     deleteBody: "De chats blijven in je geschiedenis, maar {name} kan er niet meer in reageren.",
     deleted: "{name} verwijderd",
     deleteFailed: "Kan het personage niet verwijderen",
+    deleteManyTitle: "{count} personages verwijderen?",
+    deleteManyBody: "De chats blijven in je geschiedenis, maar deze personages kunnen er niet meer in reageren.",
+    deletedMany: "{count} personages verwijderd",
+    selectCharacter: "{name} selecteren",
+    clearSelection: "Selectie wissen",
     allCharacters: "Alle personages",
     notFound: "Dit personage bestaat niet meer.",
     profile: {

@@ -524,6 +524,7 @@ export const fr = {
       requestEditsPrompt: "Modifier {name} : ",
       preview: "Aperçu",
       source: "Source",
+      changes: "Modifications",
       viewMode: "Affichage du fichier",
       runAgain: "Relancer",
       console: "Console",
@@ -942,6 +943,11 @@ export const fr = {
     showInChat: "Afficher dans la discussion",
     download: "Télécharger {name}",
     saveFailed: "Impossible d’enregistrer {name}.",
+    sortAndFilter: "Trier et filtrer",
+    allTypes: "Tous les types",
+    editedOnly: "Fichiers modifiés uniquement",
+    edited: "Modifié",
+    resultCount: "{count} sur {total}",
   },
   welcome: {
     goodToSeeYou: "Ravi de vous voir",
@@ -1714,6 +1720,10 @@ export const fr = {
         openMcpServers: {
           label: "Serveurs MCP",
           description: "Configurer les serveurs MCP de cette discussion",
+        },
+        openChatFiles: {
+          label: "Fichiers du chat",
+          description: "Afficher les fichiers de ce chat",
         },
         logOut: {
           label: "Se déconnecter",
@@ -5641,6 +5651,11 @@ export const fr = {
     deleteBody: "Ses discussions restent dans votre historique, mais {name} ne pourra plus y répondre.",
     deleted: "{name} supprimé",
     deleteFailed: "Impossible de supprimer le personnage",
+    deleteManyTitle: "Supprimer {count} personnages ?",
+    deleteManyBody: "Leurs discussions restent dans votre historique, mais ces personnages ne pourront plus y répondre.",
+    deletedMany: "{count} personnages supprimés",
+    selectCharacter: "Sélectionner {name}",
+    clearSelection: "Effacer la sélection",
     allCharacters: "Tous les personnages",
     notFound: "Ce personnage n'existe plus.",
     profile: {

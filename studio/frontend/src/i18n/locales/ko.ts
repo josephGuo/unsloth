@@ -524,6 +524,7 @@ export const ko = {
       requestEditsPrompt: "{name} 수정: ",
       preview: "미리보기",
       source: "소스",
+      changes: "변경 사항",
       viewMode: "파일 보기",
       runAgain: "다시 실행",
       console: "콘솔",
@@ -939,6 +940,11 @@ export const ko = {
     showInChat: "채팅에서 보기",
     download: "{name} 다운로드",
     saveFailed: "{name}을(를) 저장할 수 없습니다.",
+    sortAndFilter: "정렬 및 필터",
+    allTypes: "모든 유형",
+    editedOnly: "편집한 파일만",
+    edited: "편집됨",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "반가워요",
@@ -1691,6 +1697,10 @@ export const ko = {
         openMcpServers: {
           label: "MCP 서버",
           description: "이 채팅의 MCP 서버를 설정합니다",
+        },
+        openChatFiles: {
+          label: "채팅 파일",
+          description: "이 채팅의 파일 보기",
         },
         logOut: {
           label: "로그아웃",
@@ -5523,6 +5533,11 @@ export const ko = {
     deleteBody: "채팅은 기록에 남지만 {name}은(는) 더 이상 그 채팅에서 답할 수 없습니다.",
     deleted: "{name}을(를) 삭제했습니다",
     deleteFailed: "캐릭터를 삭제할 수 없습니다",
+    deleteManyTitle: "캐릭터 {count}개를 삭제할까요?",
+    deleteManyBody: "채팅은 기록에 남지만 이 캐릭터들은 더 이상 그 채팅에서 답할 수 없습니다.",
+    deletedMany: "캐릭터 {count}개를 삭제했습니다",
+    selectCharacter: "{name} 선택",
+    clearSelection: "선택 해제",
     allCharacters: "모든 캐릭터",
     notFound: "이 캐릭터는 더 이상 존재하지 않습니다.",
     profile: {

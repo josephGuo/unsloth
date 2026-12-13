@@ -536,6 +536,7 @@ export const sv = {
       requestEditsPrompt: "Redigera {name}: ",
       preview: "Förhandsgranskning",
       source: "Källa",
+      changes: "Ändringar",
       viewMode: "Filvy",
       runAgain: "Kör igen",
       console: "Konsol",
@@ -993,6 +994,11 @@ export const sv = {
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",
+    sortAndFilter: "Sortera och filtrera",
+    allTypes: "Alla typer",
+    editedOnly: "Endast redigerade filer",
+    edited: "Redigerad",
+    resultCount: "{count} av {total}",
   },
   welcome: {
     goodToSeeYou: "Kul att se dig",
@@ -1782,6 +1788,10 @@ export const sv = {
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",
+        },
+        openChatFiles: {
+          label: "Chattfiler",
+          description: "Visa filerna i den här chatten",
         },
         logOut: {
           label: "Logga ut",
@@ -5767,6 +5777,11 @@ export const sv = {
     deleteBody: "Chattarna finns kvar i historiken, men {name} kan inte längre svara i dem.",
     deleted: "{name} togs bort",
     deleteFailed: "Det gick inte att ta bort karaktären",
+    deleteManyTitle: "Ta bort {count} karaktärer?",
+    deleteManyBody: "Chattarna finns kvar i historiken, men de här karaktärerna kan inte längre svara i dem.",
+    deletedMany: "{count} karaktärer borttagna",
+    selectCharacter: "Välj {name}",
+    clearSelection: "Rensa markering",
     allCharacters: "Alla karaktärer",
     notFound: "Den här karaktären finns inte längre.",
     profile: {

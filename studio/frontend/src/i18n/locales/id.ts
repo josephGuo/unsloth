@@ -547,6 +547,7 @@ export const id = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Pratinjau",
       source: "Sumber",
+      changes: "Perubahan",
       viewMode: "Tampilan file",
       runAgain: "Jalankan lagi",
       console: "Konsol",
@@ -1037,6 +1038,11 @@ export const id = {
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
+    sortAndFilter: "Urutkan dan saring",
+    allTypes: "Semua jenis",
+    editedOnly: "Hanya file yang diedit",
+    edited: "Diedit",
+    resultCount: "{count} dari {total}",
   },
   welcome: {
     goodToSeeYou: "Senang bertemu Anda",
@@ -1836,6 +1842,10 @@ export const id = {
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
+        },
+        openChatFiles: {
+          label: "File chat",
+          description: "Tampilkan file di chat ini",
         },
         logOut: {
           label: "Keluar",
@@ -5892,6 +5902,11 @@ export const id = {
     deleteBody: "Chat-nya tetap ada di riwayat Anda, tetapi {name} tidak dapat membalas lagi di sana.",
     deleted: "{name} dihapus",
     deleteFailed: "Tidak dapat menghapus karakter",
+    deleteManyTitle: "Hapus {count} karakter?",
+    deleteManyBody: "Chat-nya tetap ada di riwayat Anda, tetapi karakter ini tidak dapat membalas lagi di sana.",
+    deletedMany: "{count} karakter dihapus",
+    selectCharacter: "Pilih {name}",
+    clearSelection: "Hapus pilihan",
     allCharacters: "Semua karakter",
     notFound: "Karakter ini sudah tidak ada.",
     profile: {

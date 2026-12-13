@@ -524,6 +524,7 @@ export const ptBR = {
       requestEditsPrompt: "Edite {name}: ",
       preview: "Pré-visualização",
       source: "Código-fonte",
+      changes: "Alterações",
       viewMode: "Visualização do arquivo",
       runAgain: "Executar novamente",
       console: "Console",
@@ -941,6 +942,11 @@ export const ptBR = {
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
+    sortAndFilter: "Ordenar e filtrar",
+    allTypes: "Todos os tipos",
+    editedOnly: "Somente arquivos editados",
+    edited: "Editado",
+    resultCount: "{count} de {total}",
   },
   welcome: {
     goodToSeeYou: "Que bom ver você",
@@ -1707,6 +1713,10 @@ export const ptBR = {
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
+        },
+        openChatFiles: {
+          label: "Arquivos do chat",
+          description: "Mostrar os arquivos deste chat",
         },
         logOut: {
           label: "Sair",
@@ -5581,6 +5591,11 @@ export const ptBR = {
     deleteBody: "Os chats continuam no seu histórico, mas {name} não poderá mais responder neles.",
     deleted: "{name} excluído",
     deleteFailed: "Não foi possível excluir o personagem",
+    deleteManyTitle: "Excluir {count} personagens?",
+    deleteManyBody: "Os chats continuam no seu histórico, mas esses personagens não poderão mais responder neles.",
+    deletedMany: "{count} personagens excluídos",
+    selectCharacter: "Selecionar {name}",
+    clearSelection: "Limpar seleção",
     allCharacters: "Todos os personagens",
     notFound: "Este personagem não existe mais.",
     profile: {

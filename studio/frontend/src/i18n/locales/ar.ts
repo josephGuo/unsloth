@@ -524,6 +524,7 @@ export const ar = {
       requestEditsPrompt: "عدّل {name}: ",
       preview: "معاينة",
       source: "المصدر",
+      changes: "التغييرات",
       viewMode: "عرض الملف",
       runAgain: "التشغيل مجددًا",
       console: "وحدة التحكم",
@@ -940,6 +941,11 @@ export const ar = {
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",
+    sortAndFilter: "الفرز والتصفية",
+    allTypes: "كل الأنواع",
+    editedOnly: "الملفات المعدّلة فقط",
+    edited: "معدّل",
+    resultCount: "{count} من {total}",
   },
   welcome: {
     goodToSeeYou: "سعيد برؤيتك",
@@ -1703,6 +1709,10 @@ export const ar = {
         openMcpServers: {
           label: "خوادم MCP",
           description: "إعداد خوادم MCP لهذه المحادثة",
+        },
+        openChatFiles: {
+          label: "ملفات الدردشة",
+          description: "عرض الملفات في هذه الدردشة",
         },
         logOut: {
           label: "تسجيل الخروج",
@@ -5551,6 +5561,11 @@ export const ar = {
     deleteBody: "تبقى محادثاتها في سجلك، لكن {name} لن تتمكن من الرد فيها بعد الآن.",
     deleted: "تم حذف {name}",
     deleteFailed: "تعذّر حذف الشخصية",
+    deleteManyTitle: "حذف {count} من الشخصيات؟",
+    deleteManyBody: "تبقى محادثاتها في سجلك، لكن هذه الشخصيات لن تتمكن من الرد فيها بعد الآن.",
+    deletedMany: "تم حذف {count} من الشخصيات",
+    selectCharacter: "تحديد {name}",
+    clearSelection: "مسح التحديد",
     allCharacters: "كل الشخصيات",
     notFound: "هذه الشخصية لم تعد موجودة.",
     profile: {

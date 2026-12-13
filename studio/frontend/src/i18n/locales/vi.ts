@@ -547,6 +547,7 @@ export const vi = {
       requestEditsPrompt: "Chỉnh sửa {name}: ",
       preview: "Xem trước",
       source: "Mã nguồn",
+      changes: "Thay đổi",
       viewMode: "Chế độ xem tệp",
       runAgain: "Chạy lại",
       console: "Bảng điều khiển",
@@ -1037,6 +1038,11 @@ export const vi = {
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
+    sortAndFilter: "Sắp xếp và lọc",
+    allTypes: "Tất cả loại",
+    editedOnly: "Chỉ tệp đã chỉnh sửa",
+    edited: "Đã chỉnh sửa",
+    resultCount: "{count} / {total}",
   },
   welcome: {
     goodToSeeYou: "Rất vui được gặp bạn",
@@ -1838,6 +1844,10 @@ export const vi = {
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",
+        },
+        openChatFiles: {
+          label: "Tệp trong cuộc trò chuyện",
+          description: "Hiển thị các tệp trong cuộc trò chuyện này",
         },
         logOut: {
           label: "Đăng xuất",
@@ -5887,6 +5897,11 @@ export const vi = {
     deleteBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng {name} sẽ không thể trả lời trong đó nữa.",
     deleted: "Đã xóa {name}",
     deleteFailed: "Không thể xóa nhân vật",
+    deleteManyTitle: "Xóa {count} nhân vật?",
+    deleteManyBody: "Các cuộc trò chuyện vẫn còn trong lịch sử, nhưng những nhân vật này sẽ không thể trả lời trong đó nữa.",
+    deletedMany: "Đã xóa {count} nhân vật",
+    selectCharacter: "Chọn {name}",
+    clearSelection: "Bỏ chọn",
     allCharacters: "Tất cả nhân vật",
     notFound: "Nhân vật này không còn tồn tại.",
     profile: {

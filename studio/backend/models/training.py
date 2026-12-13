@@ -712,6 +712,18 @@ class TrainingStartRequest(BaseModel):
             "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
         ),
     )
+    qat_distill: Optional[float] = Field(
+        None,
+        ge = 0.0,
+        le = 1.0,
+        allow_inf_nan = False,
+        description = (
+            "LoRA with qat_scheme only: quantization-aware distillation. The loss becomes "
+            "(1 - qat_distill) * CE + qat_distill * KD, where the teacher is the same model with its adapters "
+            "and fake quantizers off (the 16-bit base, no second copy of the weights). 1.0 is pure KD. "
+            "0 = off (plain QAT); null = off unless UNSLOTH_QAT_DISTILL is set"
+        ),
+    )
     offload_optimizer_state: bool = Field(
         False,
         description = (
@@ -734,6 +746,14 @@ class TrainingStartRequest(BaseModel):
             "Mark forward, backward and optimizer step with NVTX / profiler ranges (UNSLOTH_NVTX) so an Nsight "
             "Systems or torch.profiler capture of the run shows each training phase. Off by default; no effect "
             "unless a profiler is attached"
+        ),
+    )
+    fp8_experts_keep_sm80: bool = Field(
+        False,
+        description = (
+            "On an A100 / A10 / RTX 30xx (sm80 / sm86), keep the routed experts of a block-FP8 MoE checkpoint in "
+            "FP8 for LoRA instead of dequantizing them to 16-bit (UNSLOTH_FP8_EXPERTS_KEEP_SM80). Saves memory but "
+            "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
@@ -897,6 +917,15 @@ class TrainingStartRequest(BaseModel):
                 raise ValueError(
                     f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
                     "replace the Linear layers. Pick one."
+                )
+        if getattr(self, "qat_distill", None):
+            if qat is None:
+                raise ValueError(
+                    "qat_distill distills a QAT model from its own 16-bit base; set qat_scheme too."
+                )
+            if getattr(self, "training_type", None) == "Full Finetuning":
+                raise ValueError(
+                    "qat_distill is for LoRA with qat_scheme; Full Finetuning has no adapter-off teacher."
                 )
         if precision == "default" and qat is None and full_precision == "default":
             return self

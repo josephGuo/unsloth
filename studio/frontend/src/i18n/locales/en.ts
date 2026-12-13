@@ -500,6 +500,7 @@ export const en = {
       requestEditsPrompt: "Edit {name}: ",
       preview: "Preview",
       source: "Source",
+      changes: "Changes",
       viewMode: "File view",
       runAgain: "Run again",
       console: "Console",
@@ -944,6 +945,11 @@ export const en = {
     showInChat: "Show in chat",
     download: "Download {name}",
     saveFailed: "Could not save {name}.",
+    sortAndFilter: "Sort and filter",
+    allTypes: "All types",
+    editedOnly: "Edited files only",
+    edited: "Edited",
+    resultCount: "{count} of {total}",
   },
   // The empty chat's greeting; {name} is the user's nickname or first name.
   welcome: {
@@ -1709,6 +1715,10 @@ export const en = {
         openMcpServers: {
           label: "MCP servers",
           description: "Configure MCP servers for this chat",
+        },
+        openChatFiles: {
+          label: "Chat files",
+          description: "Show the files in this chat",
         },
         logOut: {
           label: "Log out",

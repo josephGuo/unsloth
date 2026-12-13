@@ -524,6 +524,7 @@ export const de = {
       requestEditsPrompt: "{name} bearbeiten: ",
       preview: "Vorschau",
       source: "Quelltext",
+      changes: "Änderungen",
       viewMode: "Dateiansicht",
       runAgain: "Erneut ausführen",
       console: "Konsole",
@@ -942,6 +943,11 @@ export const de = {
     showInChat: "Im Chat anzeigen",
     download: "{name} herunterladen",
     saveFailed: "{name} konnte nicht gespeichert werden.",
+    sortAndFilter: "Sortieren und filtern",
+    allTypes: "Alle Typen",
+    editedOnly: "Nur bearbeitete Dateien",
+    edited: "Bearbeitet",
+    resultCount: "{count} von {total}",
   },
   welcome: {
     goodToSeeYou: "Schön, dich zu sehen",
@@ -1713,6 +1719,10 @@ export const de = {
         openMcpServers: {
           label: "MCP-Server",
           description: "MCP-Server für diesen Chat einrichten",
+        },
+        openChatFiles: {
+          label: "Chat-Dateien",
+          description: "Dateien in diesem Chat anzeigen",
         },
         logOut: {
           label: "Abmelden",
@@ -5630,6 +5640,11 @@ export const de = {
     deleteBody: "Die Chats bleiben in Ihrem Verlauf, aber {name} kann darin nicht mehr antworten.",
     deleted: "{name} gelöscht",
     deleteFailed: "Der Charakter konnte nicht gelöscht werden",
+    deleteManyTitle: "{count} Charaktere löschen?",
+    deleteManyBody: "Die Chats bleiben in Ihrem Verlauf, aber diese Charaktere können darin nicht mehr antworten.",
+    deletedMany: "{count} Charaktere gelöscht",
+    selectCharacter: "{name} auswählen",
+    clearSelection: "Auswahl aufheben",
     allCharacters: "Alle Charaktere",
     notFound: "Dieser Charakter existiert nicht mehr.",
     profile: {
