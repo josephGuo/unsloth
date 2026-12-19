@@ -795,6 +795,27 @@ def _padded_to_packed(inputs, ids, mask):
     return out
 
 
+_PACKED_FLASH_DEVICE = {}
+
+
+def _packed_rows_graphable_here():
+    """False where static packed graphs (aten flash varlen, NVIDIA sm80+ only) never run: bucketing only adds pad tokens."""
+    try:
+        if not torch.cuda.is_available():
+            return True
+        if is_rocm_torch(torch):
+            return False
+        index = torch.cuda.current_device()
+        if index not in _PACKED_FLASH_DEVICE:
+            _PACKED_FLASH_DEVICE[index] = (
+                torch.cuda.get_device_capability(index)[0] >= 8
+                and getattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)()
+            )
+        return _PACKED_FLASH_DEVICE[index]
+    except Exception:
+        return True
+
+
 def _router_aux_loss_on(model, inputs):
     """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
     if inputs.get("output_router_logits"):
@@ -862,6 +883,9 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
+        if packed and not _packed_rows_graphable_here():
+            BUCKET_STATS["kept"] += 1
+            return inputs
         if packed and _router_aux_loss_on(model, inputs):
             # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it.
             BUCKET_STATS["kept"] += 1
@@ -2698,6 +2722,20 @@ def _auto_distributed_reason(layer):
     return session["why"]
 
 
+_NONREENTRANT_WHY = "non-reentrant checkpointing"
+_KEEP_PLAN_WAIT_PASSES = 4
+
+
+def _keep_plan_pending(auto, layer, outside):
+    """Non-reentrant checkpointing checkpoints every layer until the keep planner runs; wait for it."""
+    pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
+    if pending is None or not pending():
+        return False
+    if not outside and auto["first"] is not None and auto["first"]() is layer:
+        auto["plan_waits"] = auto.get("plan_waits", 0) + 1
+    return auto.get("plan_waits", 0) <= _KEEP_PLAN_WAIT_PASSES
+
+
 def _auto_call_reason(layer, hidden_states, args, kwargs):
     """Why this probed call rules graphs out (None: it does not)."""
     if _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
@@ -2705,7 +2743,7 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
     if _grad_side_inputs(args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
-        return "non-reentrant checkpointing"
+        return _NONREENTRANT_WHY
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
     why = _moe_graphs_static_reason(layer)
@@ -2778,6 +2816,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if why is None and _auto_block_device(hidden_states) != auto["device"]:
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
+    if why == _NONREENTRANT_WHY and _keep_plan_pending(auto, layer, outside):
+        return (
+            "plain"  # no auto-off: the run path refuses this call too; kept layers may graph later
+        )
     if why is not None:
         _auto_off(auto, why)
         return "plain"
@@ -4229,15 +4271,16 @@ def _gemma4_router_hook():
         ):
             window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
-                and query.shape[2] == key.shape[2]
-                and query.shape[2] <= window
                 and (
                     causal
                     if attention_mask is None
                     else getattr(attention_mask, "_unsloth_block_band", False) is True
                 )
+                and query.shape[2] == key.shape[2]
+                and query.shape[2] <= window
             ):
                 out = torch.nn.functional.scaled_dot_product_attention(
                     query,
@@ -4252,11 +4295,11 @@ def _gemma4_router_hook():
             if (
                 window
                 and attention_mask is not None
+                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
                 and kwargs.get("softcap", None) is None
-                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
