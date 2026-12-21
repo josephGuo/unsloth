@@ -83,9 +83,12 @@ PROFILES = {
         "env": {
             "UNSLOTH_GRAMMAR_INDEX": "off",
             "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+            "UNSLOTH_KV_LEND": "off",
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
+    # A build that reads LLAMA_KV_LEND but predates the qwen4exp (hybrid_idx) lending: no row marker bytes.
+    "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
     "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
     "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
@@ -123,6 +126,55 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
+    "kvpre_r142": {"preempt_lib": True},
+    "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
+    "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    "kvpre_r15_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "0"},
+    },
+    "kvpre_r15_kill": {"preempt_lib": True, "kvres_lib": True, "env": {"LLAMA_KVU_RESIDENT": "0"}},
+    "kvpre_r15_recompute": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    "kvpre_r15_user2": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "2"],
+    },
+    # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
+    "kvpre_r15_ram": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram", "4096"],
+    },
+    "kvpre_r15_ram_rec": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--preempt-ram=1916", "--preempt_recompute"],
+        "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
+    },
+    # An underscore alias the server reads as --kv-resident-seqs 0 (defect 1C).
+    "kvpre_r15_u0": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv_resident_seqs", "0"],
+    },
+    # Studio's opt-in: one resident window, most context for one user.
+    "kvpre_r15_opt1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
+    },
+    "kvpre_r15_parklayout_off": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
+    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
@@ -130,6 +182,21 @@ PROFILES = {
     "hip_auto_lib": {"hip_auto_lib": True},
     "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
+    # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
+    "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
+    # ROCm build with the #799 HIP CPU expert switch and the pin opt-ins; "_nofix": no device-lookup share.
+    "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
+    "hip_cpu_miss_lib_nofix": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": "nofix",
+        "rocm_torch": "gfx1201",
+    },
+    "hip_cpu_miss_lib_off": {
+        "pin_oi_lib": True,
+        "hip_cpu_miss_lib": True,
+        "rocm_torch": "gfx1201",
+        "env": {"UNSLOTH_MOE_CPU_MISS": "0"},
+    },
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -319,6 +386,14 @@ PROFILES["gfx1151_hip"] = {
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
+# Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
+PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+# 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
+_POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
+PROFILES["r9700x_hip"] = dict(_POD_9700X)
+PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
+PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -407,6 +482,13 @@ def cells(full = None):
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for group in ("rocm-linux", "cuda-linux"):
+        for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+            add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_nofix", "hip_cpu_miss_lib_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
@@ -414,6 +496,7 @@ def cells(full = None):
     for vram, profile in ((12, "pin_oi_lib_ot"), (12, "pin_oi_lib"), (24, "pin_oi_lib")):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -427,6 +510,32 @@ def cells(full = None):
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mtp_cache_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 64, "txt32_mmap")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 16, "txt32")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"):
+        for profile in (
+            "kvpre_r142",
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_off",
+            "kvpre_r15_kill",
+            "kvpre_r15_recompute",
+            "kvpre_r15_user2",
+            "kvpre_r15_ram",
+            "kvpre_r15_ram_rec",
+            "kvpre_r15_u0",
+            "kvpre_r15_opt1",
+            "kvpre_r15_parklayout_off",
+        ):
+            add("cuda-linux", model, 16, 4, 64, profile)
+        # Host RAM that parks before the plan but not after the prompt cache is reserved.
+        add("cuda-linux", model, 16, 4, 16, "kvpre_r15")
+    # Reviewer 1 defect 2: Gemma-4 26B on 24 GB Linux and 16 GB Windows; a hybrid iSWA model (Inkling-2).
+    for group, model, vram in (
+        ("cuda-linux", "gemma4_26b_a4b_q4kxl", 24),
+        ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
+        ("cuda-linux", "inkling2_mini_q4kxl", 16),
+    ):
+        for profile in ("kvpre_r15", "kvpre_r15_opt1"):
+            add(group, model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -484,6 +593,7 @@ def cells(full = None):
             add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_off")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib_txt")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
     ink_ds = "inkling2_mini_q4kxl_dspark"
@@ -569,8 +679,10 @@ def cells(full = None):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
     for group in ("rocm-linux", "rocm-win"):
-        for profile in ("r9700_hip", "r9700_hip_torch"):
+        for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
+    for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -664,6 +776,9 @@ if "--list-devices" in a:
     if g and "{kind}":
         n, t, f = g.split("|")[:3]
         print("  {kind}0: %s (%s MiB, %s MiB free)" % (n, t, f))
+        g2 = os.environ.get("FAKE_GPU2", "")
+        if g2:
+            print("  {kind}1: %s (%s MiB, %s MiB free)" % tuple(g2.split("|")[:3]))
     sys.exit(0)
 sys.stderr.write("fake llama-server: plan-only, refusing to run\n"); sys.exit(1)
 """
@@ -728,8 +843,8 @@ _LIBS = {
         "llama-common.dll": _COMMON_LIB,
     },
     "cuda": {
-        "libggml-cuda.so": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
-        "ggml-cuda.dll": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0",
+        "libggml-cuda.so": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0GGML_CUDA_MMQ_PREC\0",
+        "ggml-cuda.dll": b"x\0Cuda compilation tools, release 13.0, V13.0.88\0GGML_CUDA_MMQ_PREC\0",
     },
     "rocm": {"libggml-hip.so": b"x\0HIP\0", "ggml-hip.dll": b"x\0HIP\0"},
     "vulkan": {"libggml-vulkan.so": b"x\0", "ggml-vulkan.dll": b"x\0"},
@@ -750,14 +865,46 @@ def make_tools(dest, vendor):
         with open(os.path.join(bindir, lib), "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
-    with open(server, "w") as f:
-        f.write(
-            _FAKE_SERVER.format(
-                python = sys.executable,
-                build = load_manifest().get("build", "13146"),
-                kind = _LIST_KIND[vendor],
+    fake = _FAKE_SERVER.format(
+        python = sys.executable,
+        build = load_manifest().get("build", "13146"),
+        kind = _LIST_KIND[vendor],
+    )
+    real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
+    if real:
+        # A release's own libllama / common / server-impl / ggml files; the fake server then names its
+        # libraries the way the release's llama-server ELF does (its DT_NEEDED strings, NUL-ended),
+        # so Studio scans exactly the library set that server would load.
+        for name in sorted(os.listdir(real)):
+            if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
+                dst = os.path.join(bindir, name)
+                if os.path.lexists(dst):
+                    os.remove(dst)
+                os.symlink(os.path.join(os.path.realpath(real), name), dst)
+        needed = subprocess.run(
+            ["readelf", "-d", os.path.join(real, "llama-server")],
+            capture_output = True,
+            text = True,
+            check = True,
+        ).stdout
+        names = [
+            line.split("[", 1)[1].split("]", 1)[0]
+            for line in needed.splitlines()
+            if "(NEEDED)" in line
+        ]
+        with open(server + ".py", "w") as f:
+            f.write(fake)
+        with open(server, "wb") as f:
+            f.write(
+                b"#!/bin/sh\n"
+                + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
+                + b"# NEEDED \0"
+                + b"\0".join(n.encode() for n in names)
+                + b"\0\n"
             )
-        )
+    else:
+        with open(server, "w") as f:
+            f.write(fake)
     os.chmod(server, 0o755)
     smi = os.path.join(smidir, "nvidia-smi")
     with open(smi, "w") as f:
@@ -1081,6 +1228,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         os.environ["FAKE_GPU"] = spec
     else:
         os.environ.pop("FAKE_GPU", None)
+    if PROFILES[cell["profile"]].get("second_gpu"):
+        os.environ["FAKE_GPU2"] = PROFILES[cell["profile"]]["second_gpu"]
+    else:
+        os.environ.pop("FAKE_GPU2", None)
     cpus = PROFILES[cell["profile"]].get("cpus", 16)
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
@@ -1331,13 +1482,47 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
+        if hasattr(L, "_lib_has_bytes"):
+            _oi_has = L._lib_has_bytes
+            _oi_marks = (
+                frozenset()
+                if prof.get("pin_oi_no_markers")
+                else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
+            )
+            L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
+        L._cpu_has_avx512_vnni = lambda: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
             d, g, name, *a, **k
         )
+    try:
+        from core.inference import llama_server_preempt as _kvpre
+    except ImportError:  # a Studio without KV parking: the markers have no reader
+        _kvpre = None
+    # LAUNCH_PLAN_KVRES_STUB=1: every cell's server carries the kvu-r15/final3 resident-window contract.
+    _kvres_stub = prof.get("kvres_lib") or os.environ.get("LAUNCH_PLAN_KVRES_STUB") == "1"
+    if (prof.get("preempt_lib") or _kvres_stub) and _kvpre is not None:
+        _kvpre_stub = set(_kvpre.PREEMPT_RAM_MARKERS)
+        if _kvres_stub:
+            _kvpre_stub |= {
+                *_kvpre.KV_RESIDENT_COMMON_MARKERS,
+                *_kvpre.KV_RESIDENT_SERVER_MARKERS,
+                *_kvpre.KV_RESIDENT_LIB_MARKERS,
+            }
+        _kvpre_all = L._files_have_all
+        L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
+    # LAUNCH_PLAN_PREEMPT_FLIP=1: host RAM falls below the parking reserve after the first price.
+    if os.environ.get("LAUNCH_PLAN_PREEMPT_FLIP") == "1" and hasattr(B, "_preempt_ram_for_launch"):
+        _flip_real, _flip_calls = B._preempt_ram_for_launch, []
+
+        def _flip(self, *a, **k):
+            _flip_calls.append(1)
+            return _flip_real(self, *a, **k) if len(_flip_calls) == 1 else 0
+
+        B._preempt_ram_for_launch = _flip
     if prof.get("lm_reserve_lib"):
         _lm_reads = L._lib_reads_env
         _lm_names = frozenset(
@@ -1372,6 +1557,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hip_cpu_miss_lib") and hasattr(L, "_ROCM_CPU_MISS_LLAMA_STRINGS"):
+        _cm_reads = L._lib_reads_env
+        _cm_names = frozenset(L._ROCM_CPU_MISS_LLAMA_STRINGS) | frozenset(
+            L._ROCM_CPU_MISS_HIP_STRINGS
+        )
+        if prof["hip_cpu_miss_lib"] == "nofix":
+            _cm_names -= {"LLAMA_MOE_CPU_MISS_DEV_SHARE"}
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
+            d, g, name, *a, **k
+        )
+        L._amd_host_link_gbps = lambda *a, **k: 15.76
+        L._moe_cpu_miss_physical_cores = lambda: 6
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = (
