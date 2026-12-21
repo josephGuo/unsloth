@@ -69,7 +69,25 @@ PROFILES = {
     "auto": {},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
+    # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
+    "ink_once": {"avail_mib": 21400},
+    "ink_once_off": {"avail_mib": 21400, "env": {"UNSLOTH_INKLING_MAPPED_ONCE": "0"}},
+    "ink_once_user": {"avail_mib": 21400, "env": {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}},
+    "ink_once_18g": {"avail_mib": 18400},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
+    # Measured pin opt-ins (_PIN_OPT_INS) on a build whose libraries read them, on an AMD x86 host.
+    "pin_oi_lib": {"pin_oi_lib": True},
+    "pin_oi_lib_ot": {"pin_oi_lib": True, "extra_args": ["-ot", "exps=CPU"]},
+    "pin_oi_lib_off": {
+        "pin_oi_lib": True,
+        "env": {
+            "UNSLOTH_GRAMMAR_INDEX": "off",
+            "UNSLOTH_GEMMA_FA_SERIAL_KV": "off",
+        },
+    },
+    "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
+    "pin_oi_lib_mmqm_off": {"pin_oi_lib": True, "env": {"UNSLOTH_MMQ_FEW_MULTI": "0"}},
+    "pin_oi_lib_nospec": {"pin_oi_lib": True, "spec": "off"},
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
@@ -241,7 +259,13 @@ PROFILES = {
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
     "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
-    "mmfloor_noq8": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",)},
+    # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
+    "mmfloor_noq8": {
+        "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+    },
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
+    "mmsib_off": {"env": {"UNSLOTH_MMPROJ_SMALL_SIBLING": "0"}},
+    "mmsib_noq4": {"hide": ("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",)},
     "mmfloor_user": {"extra_args": ("--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")},
     "x4_used512_mmoff": {
         "width": 4,
@@ -281,6 +305,20 @@ PROFILES["gfx1151_vk_off"] = {
     **PROFILES["gfx1151_vk"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
 }
+# Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
+# --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
+# "hc_lib": a build that reads GGML_HIP_HC_PROMPT_FUSE (#24667); "rocm_torch" stubs a ROCm torch's arch.
+PROFILES["gfx1151_hip"] = {
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 100575,
+    "free_mib": 100418,
+    "ram_mib": 130000,
+    "avail_mib": 115836,
+    "hc_lib": True,
+}
+PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+PROFILES["r9700_hip"] = {"hc_lib": True}
+PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -361,6 +399,26 @@ def cells(full = None):
         for gen in (3, 4):
             add(group, "gemma4_26b_a4b_q4kxl", 12, gen, 64, "txt32")
             add(group, "gemma4_26b_a4b_q4kxl", 10, gen, 64, "txt32")
+    for vram, profile in (
+        (12, "pin_oi_lib"),
+        (12, "pin_oi_lib_ot"),
+        (12, "pin_oi_lib_off"),
+        (24, "pin_oi_lib"),
+    ):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
+        add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
+    add("cpu-linux", "gemma4_26b_a4b_q4kxl", 0, 0, 32, "pin_oi_lib")
+    for vram, profile in ((12, "pin_oi_lib_ot"), (12, "pin_oi_lib"), (24, "pin_oi_lib")):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for group in ("cuda-linux", "cuda-win"):
+        add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
     for group in ("cuda-win", "rocm-linux", "rocm-win"):
@@ -480,6 +538,9 @@ def cells(full = None):
         for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
+            add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
@@ -504,6 +565,12 @@ def cells(full = None):
             add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, profile)
         for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl", "muse_glimmer_q4kxl"):
             add(group, model, 100, 4, 64, "gfx1151_vk")
+    for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
+        for profile in ("gfx1151_hip", "gfx1151_hip_off"):
+            add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("r9700_hip", "r9700_hip_torch"):
+            add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -1137,8 +1204,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     caught = {}
     base_env = dict(os.environ)
     # LAUNCH_PLAN_TEXTONLY_RETRY=1: the first launch fails as an unknown projector, so load_model takes the
-    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*.
-    retry_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
+    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*. "nodraft": that retry
+    # fails on its drafter too, and the drafter-less relaunch is caught as nodraft_*.
+    nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
+    retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
 
     class _PlanOnly(sp.Popen):
@@ -1151,19 +1220,22 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             ):
                 env = kw.get("env") or {}
                 pre = "retry_" if retry_mode and "argv" in caught else ""
+                if pre and nodraft_mode and "retry_argv" in caught:
+                    pre = "nodraft_"
                 caught[pre + "argv"] = [str(x) for x in args]
                 caught[pre + "env_added"] = {k: v for k, v in env.items() if base_env.get(k) != v}
                 caught[pre + "env_removed"] = sorted(k for k in base_env if k not in env)
                 if pre:
                     caught["retry_via_start"] = bool(in_start)
-                elif retry_mode and "--mmproj" in args:
+                fail = None
+                if not pre and retry_mode and "--mmproj" in args:
+                    fail = "clip: unknown projector type"
+                elif pre == "retry_" and nodraft_mode:
+                    fail = "loading draft model\\nfailed to create llama_context"
+                if fail:
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     super().__init__(
-                        [
-                            sys.executable,
-                            "-c",
-                            "print('clip: unknown projector type'); raise SystemExit(1)",
-                        ],
+                        [sys.executable, "-c", f"print('{fail}'); raise SystemExit(1)"],
                         *pa,
                         **kw,
                     )
@@ -1184,7 +1256,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 in_start.pop()
 
         def _first_launch_fails(self, *x, **k):
-            if "retry_argv" in caught:
+            if ("nodraft_argv" if nodraft_mode else "retry_argv") in caught:
                 return True
             p = getattr(self, "_process", None)
             if p is not None:
@@ -1253,6 +1325,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
+    if prof.get("pin_oi_lib"):
+        _oi_reads = L._lib_reads_env
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
+            d, g, name, *a, **k
+        )
+        L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
+        L._x86_64_linux_or_windows = lambda: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -1292,6 +1372,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._fitter_has_marker = lambda b, m: m == (
             b"draft shares compute buffers with target",
         ) or _ha_marker(b, m)
+    if prof.get("hc_lib"):
+        _hc_reads = L._lib_reads_env
+        L._lib_reads_env = (
+            lambda d, g, name, *a, **k: name == "GGML_HIP_HC_PROMPT_FUSE"
+            or _hc_reads(d, g, name, *a, **k)
+        )
+    if prof.get("rocm_torch"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -1371,6 +1459,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),
+        nodraft_argv = caught.get("nodraft_argv"),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
