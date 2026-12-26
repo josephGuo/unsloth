@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Overlength preference rows must not crash the log-prob gather, which mixes two truncation lengths."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ PREFERENCE_TRAINERS = ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_traine
 
 
 def _clamp_snippet():
-    # Clamp only: the branch also adds an unsloth import, which needs torch.
+    # Clamp only: the branch's unsloth import needs torch.
     found = [
         node.value.value
         for branch in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8")))
@@ -81,7 +80,7 @@ def test_model_without_a_limit_is_untouched():
 
 @pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
 def test_patched_trainer_carries_the_clamp(trainer):
-    # daily-fresh-fetch has only pytest; the tests above read rl.py as text and still run there.
+    # daily-fresh-fetch has only pytest, no torch.
     if importlib.util.find_spec("torch") is None:
         pytest.skip("torch not installed")
     import unsloth  # noqa: F401

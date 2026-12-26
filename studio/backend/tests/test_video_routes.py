@@ -248,16 +248,13 @@ class _FakeBackend(video_module.VideoBackend):
 
 @pytest.fixture(autouse = True)
 def _pin_video_fetch_to_the_named_repo(monkeypatch):
-    """These tests are about plan / load decisions, written against the UPSTREAM ids their fake Hub serves. The fetch
-    swap onto the unsloth mirrors depends on the developer's own HF cache, so it is pinned off here, as the image
-    offline-load tests do; tests/test_video_unsloth_mirrors.py covers the swap itself."""
+    """The mirror swap depends on the local HF cache, so it is pinned off."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
 @pytest.fixture(autouse = True)
 def _ample_cpu_host_ram(monkeypatch):
-    """These route tests are not about host RAM: on a CPU-only runner the CPU video RAM check would read the runner's
-    own memory. Give it a fixed ample budget; tests/test_video_cpu_host_ram.py covers the refusals."""
+    """CPU-only runners would otherwise check their own host RAM."""
     import core.inference.video_cpu_host as video_cpu_host
     monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *a, **k: 1 << 30)
 
@@ -2186,6 +2183,41 @@ def test_load_forwards_loras_for_the_loaded_family(client, monkeypatch, tmp_path
     assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
 
 
+@pytest.mark.parametrize("on_card", [True, False])
+def test_an_h3_gguf_beside_cpu_torch_claims_the_card_it_renders_on(client, monkeypatch, on_card):
+    import types
+
+    import core.inference.diffusion_device as devmod
+
+    _real_family_validation(monkeypatch, "minimax-h3")
+    cpu = types.SimpleNamespace(device = "cpu", backend = "cpu")
+    for module in (devmod, video_module):
+        monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_k: cpu)
+    monkeypatch.setattr(
+        video_module, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: on_card, raising = False
+    )
+    acquired: list = []
+
+    def _fake_acquire(
+        role,
+        register = None,
+        admit = None,
+    ):
+        acquired.append(role)
+        return register()
+
+    monkeypatch.setattr(gpu_arbiter, "acquire_for", _fake_acquire)
+    resp = client.post(
+        "/api/inference/video/load",
+        json = {
+            "model_path": "unsloth/MiniMax-H3-GGUF",
+            "gguf_filename": "minimax_h3_fl2va_pruned-Q4_K.gguf",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert acquired == ([gpu_arbiter.VIDEO] if on_card else [])
+
+
 def test_load_without_loras_passes_no_loras(client, monkeypatch):
     backend = _real_family_validation(monkeypatch, "ltx-2")
     resp = client.post("/api/inference/video/load", json = {"model_path": "Lightricks/LTX-2"})
@@ -2249,8 +2281,7 @@ def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
 def test_a_single_lora_on_a_two_expert_model_is_refused_before_the_gpu_is_touched(
     client, monkeypatch, tmp_path, lora_id
 ):
-    """Wan2.2-A14B takes catalog high / low-noise pairs only. A single adapter (a Hub id, or an untagged local file the
-    A14B picker lists) is a 400 at the route, before the arbiter evicts the resident model, not inside begin_load."""
+    """A single Wan A14B adapter must 400 before the arbiter evicts the resident model."""
     _lora_catalog(monkeypatch, tmp_path, my_untagged = "")
     backend = _real_family_validation(monkeypatch, "wan2.2-t2v-a14b")
 
@@ -2298,8 +2329,7 @@ def test_video_download_plan_forwards_the_lora_selection(client, monkeypatch):
 
 
 def test_download_plan_runs_the_cpu_ram_check_while_training(client, monkeypatch):
-    """Training holds the card, so the plan skips the GPU precision probes; the CPU host-RAM check runs none and still
-    refuses an oversized CPU load before anything is staged."""
+    """Training holds the card, so the plan skips GPU probes but checks CPU RAM."""
     import core.inference.diffusion_device as devmod
     import core.inference.video_cpu_host as video_cpu_host
     from core.inference.diffusion_device import DiffusionDeviceTarget

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 int8 ConvRot kernels (CUDA). ``UNSLOTH_DIFFUSION_FLUX3_STEP_KERNELS=0`` turns all off, ``..._PRE`` /
-``..._QKV`` / ``..._GATE`` one."""
-
 from __future__ import annotations
 
 import os
@@ -416,7 +413,7 @@ def install(
     logger: Any = None,
     onload: tuple = (),
 ) -> int:
-    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: a streamed denoiser's compute cards; its hooks move the weights, so Q/K/V join per call."""
+    """Call after the int8 swap and Q/K/V merge, before compile. onload: a streamed denoiser's compute cards."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards

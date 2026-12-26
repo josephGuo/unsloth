@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 16-bit model that does not fit keeps layers on the CPU: loading an adapter must not leave their LoRA as placeholders."""
-
 import glob
 import os
 
@@ -217,7 +215,7 @@ def test_layers_on_disk_name_the_reason(folder, tmp_path, monkeypatch):
 
 
 def _devices_while_running(model, owner, *modules):
-    """Fused kernels read weights without calling the module: note where they are during owner's forward."""
+    """Fused kernels read weights without calling the module."""
     seen, forward = [], owner.forward
 
     def spy(*args, **kwargs):
@@ -231,7 +229,7 @@ def _devices_while_running(model, owner, *modules):
 
 
 def test_a_lora_runs_with_the_final_norm_and_head_on_the_device(folder):
-    """The default load of a model that does not fit puts the last modules on the CPU."""
+    """By default, a model that does not fit puts its last modules on the CPU."""
     base = _base(folder)
     norm, head = base.model.norm, base.lm_head
     for module in (norm, head):
