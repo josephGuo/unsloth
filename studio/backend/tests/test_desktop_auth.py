@@ -784,6 +784,8 @@ def _routers_main_imports() -> set[str]:
 def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module = ModuleType("routes")
     routes_module.__path__ = []
+    backup_module = ModuleType("routes.backup")
+    backup_module.router = APIRouter()
     settings_module = ModuleType("routes.settings")
     settings_module.router = APIRouter()
     claude_desktop_module = ModuleType("routes.claude_desktop")
@@ -820,6 +822,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     profile_stats_module.router = APIRouter()
     accounts_module = ModuleType("routes.accounts")
     accounts_module.router = APIRouter()
+    media_catalog_updates_module = ModuleType("routes.media_catalog_updates")
+    media_catalog_updates_module.router = APIRouter()
     system_live_module = ModuleType("routes.system_live")
     system_live_module.router = APIRouter()
     tool_tasks_module = ModuleType("routes.tool_tasks")
@@ -858,6 +862,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     routes_module.llama = llama_module
 
     monkeypatch.setitem(sys.modules, "routes", routes_module)
+    monkeypatch.setitem(sys.modules, "routes.backup", backup_module)
     monkeypatch.setitem(sys.modules, "routes.settings", settings_module)
     monkeypatch.setitem(sys.modules, "routes.claude_desktop", claude_desktop_module)
     monkeypatch.setitem(sys.modules, "routes.llama", llama_module)
@@ -873,6 +878,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.video_restyle", video_restyle_module)
     monkeypatch.setitem(sys.modules, "routes.profile_stats", profile_stats_module)
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
+    monkeypatch.setitem(sys.modules, "routes.media_catalog_updates", media_catalog_updates_module)
     monkeypatch.setitem(sys.modules, "routes.system_live", system_live_module)
     monkeypatch.setitem(sys.modules, "routes.tool_tasks", tool_tasks_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
