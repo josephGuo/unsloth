@@ -3246,6 +3246,7 @@ export const sv = {
         moreModels: "Fler modeller",
         pinMoreModels: "Fäst fler modeller",
         defaultTag: "Standard",
+        multilingualTag: "Flerspråkig · Mer exakt",
         localModel: "Lokal modell",
         switched: "Inbäddningsmodellen är nu {model}",
         switchedNeedsDownload: "{model} är inte nedladdad än",
@@ -3263,6 +3264,20 @@ export const sv = {
         deviceGpu: "GPU",
         deviceLocked: "Anges av {name}.",
         deviceSaveError: "Det gick inte att ändra enheten för inbäddning",
+        rerank: {
+          label: "Rangordna om resultat",
+          description:
+            "En andra liten modell sätter de bästa träffarna först innan chatten läser dem.",
+          hint:
+            "Hjälper mest när filerna inte är på engelska eller många avsnitt säger nästan samma sak. Lägger till ungefär en sekund per fråga på en GPU och ungefär 10 sekunder på en CPU. Modellen laddas när du söker i dokument och frigörs efter några minuters inaktivitet.",
+          downloadSize: "Laddar ner {size} när det slås på",
+          downloading: "Laddar ner: {done} av {total}",
+          unfinished: "Nedladdningen slutfördes inte.",
+          retry: "Försök igen",
+          loadError:
+            "Det gick inte att läsa in inställningen för omrangordning",
+          saveError: "Det gick inte att spara inställningen för omrangordning",
+        },
       },
       storage: {
         sectionTitle: "Lagring",
@@ -3322,6 +3337,39 @@ export const sv = {
         confirmDescription:
           "Rensar enbart lokala inställningar och läser in Unsloth igen. Chattar, API-åtkomst och databasbaserade inställningar behålls.",
         confirmAction: "Återställ och läs in igen",
+      },
+      devices: {
+        label: "Inloggade enheter",
+        description: "Webbläsare och appar som är inloggade på det här kontot.",
+        current: "Den här enheten",
+        desktopApp: "Unsloth Desktop",
+        browserOn: "{browser} på {system}",
+        unknown: "Okänd enhet",
+        lastUsed: "Senast aktiv {when}",
+        signOut: "Logga ut",
+        signOutOthers: "Logga ut andra enheter",
+        loadError: "Det gick inte att läsa in dina enheter",
+        signOutError: "Det gick inte att logga ut",
+        keywords: "sessions session browsers log out logout sign out",
+      },
+      network: {
+        sectionTitle: "Nätverk",
+        proxy: "Proxy",
+        proxyDescription: "Hur Unsloth ansluter till internet för hämtningar, webbsökning och molnmodeller.",
+        system: "System",
+        custom: "Anpassad",
+        none: "Ingen proxy",
+        overridesInherited: "Används i stället för den proxy som Unsloth startades med.",
+        address: "Proxyadress",
+        bypass: "Hoppa över proxyn för",
+        bypassDescription: "Avgränsa webbplatser med kommatecken. Den här datorn hoppas alltid över.",
+        test: "Testa anslutningen",
+        testing: "Testar…",
+        okProxy: "Ansluten via proxyn på {ms} ms",
+        okDirect: "Ansluten direkt på {ms} ms",
+        restart: "Starta om Unsloth för att tillämpa det här överallt.",
+        saveError: "Det gick inte att spara nätverksinställningarna",
+        keywords: "http_proxy https_proxy proxy vpn firewall corporate",
       },
     },
     profile: {
@@ -4438,6 +4486,11 @@ export const sv = {
         title: "Webbsökning",
         images: "Bilder från webbsökning",
         imagesDescription: "Inkludera bilder i sökresultaten.",
+        results: "Resultat per sökning",
+        resultsDescription: "Fler resultat tar mer av modellens kontext.",
+        blocked: "Blockerade webbplatser",
+        blockedDescription: "Utelämnas från resultaten, och chatten kan inte öppna dem. En per rad.",
+        saveError: "Det gick inte att spara inställningarna för webbsökning",
       },
       artifacts: {
         title: "Canvas",
@@ -4724,6 +4777,8 @@ export const sv = {
       fineTuneRecipeFailed: "Det gick inte att öppna chattarna i Recept",
       fineTuneTrainFailed:
         "Det gick inte att läsa in datauppsättningen på fliken Träna",
+      confirmDeletingMessages: "Bekräfta innan meddelanden tas bort",
+      confirmDeletingMessagesDescription: "Fråga innan ett meddelande i en chatt tas bort.",
     },
     connections: {
       title: "Modelleverantörer",
@@ -8595,6 +8650,12 @@ export const sv = {
       noContent: "Inget innehåll att spara.",
       notInProject: "Den här chatten ingår inte i något projekt.",
     },
+    deleteConfirm: {
+      title: "Ta bort det här meddelandet?",
+      prompt: "Det här tar bort ditt meddelande och svaret på det. Det går inte att ångra.",
+      reply: "Det här tar bort svaret. Det går inte att ångra.",
+      dontAsk: "Fråga inte igen",
+    },
   },
   chatPage: {
     newChat: "Ny chatt",
@@ -8959,6 +9020,7 @@ export const sv = {
       mlxHint: "Antal chattsvar som den här modellen avkodar samtidigt (--parallel). Lämna tomt för standard. Svar som delar en avkodning blir klara snabbare tillsammans, men vart och ett håller sin egen kontext i minnet så länge det körs, och inget minskar antalet så att det får plats — höj det bara om minnet finns.",
       label: "Parallella platser",
       aria: "Parallella avkodningsplatser",
+      inUse: "{value} används",
     },
     speculative: {
       label: "Spekulativ avkodning",

@@ -162,7 +162,12 @@ from utils.account_context import (
 from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
-from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils import (
+    sandbox_file_size_limit,
+    sandbox_memory_limit,
+    tool_result_limit,
+    web_search_settings,
+)
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.nearest_text import nearest_text
@@ -16789,8 +16794,10 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -16799,7 +16806,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -17109,14 +17116,22 @@ _DOCUMENT_MOVED_NOTE = (
 
 
 def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
+    from core.rag.citation_numbers import first_citation, renumber
+
+    copies = []
+    for msg in conversation:
+        content = msg.get("content")
+        if (
+            msg.get("role") != "tool"
+            or msg.get("name") != "search_knowledge_base"
+            or not isinstance(content, str)
+        ):
+            continue
+        sent = renumber(document, (), first_citation(content) - 1)
+        if content.startswith(sent):
+            # What follows the attachments is project passages that nothing newer repeats.
+            copies.append((msg, _DOCUMENT_MOVED_NOTE + content[len(sent) :]))
+    return copies
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
@@ -17160,6 +17175,25 @@ def _last_searchable_text(messages):
         if text and not instruction_pin.is_thin_query(text):
             return text
     return None
+
+
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user"]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
 
 
 def _last_user_text(conversation: list[dict]) -> str:
@@ -17270,6 +17304,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17333,7 +17368,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,
@@ -17350,16 +17385,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17492,6 +17528,7 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17507,6 +17544,10 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17598,6 +17639,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         # A long document may be shortened later by the stored text of its passages.
                         column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
@@ -17618,7 +17660,7 @@ def _build_rag_autoinject(
     def retrieve(*, max_tokens = None, **scope):
         if rag_scope.get("column_names") is False:
             scope["column_names"] = False
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17703,7 +17745,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17715,7 +17757,12 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))
@@ -17731,13 +17778,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17774,6 +17817,18 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
+
+    # A file sent again keeps its numbers, which earlier replies cite.
+    resent = len(document[1]) if whole_document and copies else 0
+    text = renumber(
+        text,
+        sources,
+        last_citation(conversation),
+        resent = resent,
+        first = first_citation(copies[-1][0]["content"]) if resent else 1,
+    )
+    text += cite_reminder(sources)
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
@@ -19047,13 +19102,17 @@ def _pinned_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
-def _redirect_hop(url: str, website_policy) -> tuple[str | None, str]:
+def _search_url_access(
+    url: str,
+    website_policy,
+    blocked_sites = (),
+) -> tuple[str | None, str]:
     from .web_access_policy import check_url_access
 
     allowed, reason, host = check_url_access(url, website_policy)
     if not allowed:
         return reason, ""
-    return None, host
+    return web_search_settings.blocked_site_reason(url, blocked_sites), host
 
 
 def _is_bot_check(status: int, headers) -> bool:
@@ -19089,6 +19148,7 @@ def _fetch_url_raw(
     any_status: bool = False,
     on_redirect = None,
     proxy_hostname: bool | None = None,
+    blocked_sites: tuple = (),
 ) -> tuple[str | None, "str | bytes", str]:
     """SSRF-guarded fetch; a string returned by on_redirect is the error, and that hop is never sent."""
     from urllib.parse import urlparse
@@ -19097,7 +19157,9 @@ def _fetch_url_raw(
     # A bare host would otherwise fail the policy gate's http(s) scheme check.
     url = _normalize_url_scheme(url)
     allowed, reason, canonical_host = check_url_access(url, website_policy)
-    if not allowed:
+    if allowed:
+        reason = web_search_settings.blocked_site_reason(url, blocked_sites)
+    if reason:
         return reason, "", ""
 
     if proxy_hostname is None:
@@ -19218,7 +19280,9 @@ def _fetch_url_raw(
                         )
                         if refused:
                             return refused, "", ""
-                    hop_error, current_host = _redirect_hop(current_url, website_policy)
+                    hop_error, current_host = _search_url_access(
+                        current_url, website_policy, blocked_sites
+                    )
                     if hop_error is not None:
                         return hop_error, "", ""
                     continue
@@ -19293,7 +19357,7 @@ def _fetch_url_raw(
                 break
             current_url = refresh_url
             pending_post = None
-            hop_error, current_host = _redirect_hop(current_url, website_policy)
+            hop_error, current_host = _search_url_access(current_url, website_policy, blocked_sites)
             if hop_error is not None:
                 return hop_error, "", ""
         else:
@@ -20064,6 +20128,14 @@ def _download_page(
     if not allowed:
         return reason
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Failed to fetch URL: {SEARCH_SETTINGS_UNREADABLE}"
+    blocked_sites = settings.blocked_sites
+    if reason := web_search_settings.blocked_site_reason(url, blocked_sites):
+        return reason
+    if blocked_sites:
+        policy_kwargs["blocked_sites"] = blocked_sites
     readme_api_url = _github_repo_readme_api_url(url)
     if readme_api_url:
         err, body, _ctype = _fetch_url_raw(
@@ -20092,7 +20164,9 @@ def _download_page(
         if err is None and body.strip():
             return ("text", url, body.strip())
 
-    transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+    transcript = None
+    if not web_search_settings.blocked_site_reason("https://www.youtube.com/", blocked_sites):
+        transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
     if transcript:
         return ("text", url, transcript)
 
@@ -20668,13 +20742,41 @@ def _is_wikipedia_result(result) -> bool:
     return host == "wikipedia.org" or host.endswith(".wikipedia.org")
 
 
-def _usable_search_results(results, website_policy):
-    from .web_access_policy import check_url_access
+def _saved_search_settings() -> "web_search_settings.WebSearchSettings | None":
+    try:
+        return web_search_settings.load()
+    except Exception as exc:  # noqa: BLE001 - the tool reports it as its result
+        logger.warning("web search settings could not be read (%s)", type(exc).__name__)
+        return None
+
+
+def _usable_search_results(
+    results,
+    website_policy,
+    blocked_sites = (),
+):
     return [
         r
         for r in results
         if isinstance(r, dict)
-        and check_url_access(str(r.get("href") or "").strip(), website_policy)[0]
+        and not _search_url_access(str(r.get("href") or "").strip(), website_policy, blocked_sites)[
+            0
+        ]
+    ]
+
+
+def _without_blocked_images(raw, blocked_sites) -> list:
+    if not blocked_sites:
+        return list(raw or [])
+    return [
+        r
+        for r in raw or []
+        if isinstance(r, dict)
+        and not any(
+            r.get(field)
+            and web_search_settings.blocked_site_reason(str(r[field]).strip(), blocked_sites)
+            for field in ("thumbnail", "image", "url")
+        )
     ]
 
 
@@ -20700,9 +20802,11 @@ _NOT_READ = " is a file in your working folder"
 _SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
 
 
-def _not_opened(query: str, website_policy) -> str:
-    from .web_access_policy import check_url_access
-
+def _not_opened(
+    query: str,
+    website_policy,
+    blocked_sites = (),
+) -> str:
     match = _ADDRESS_IN_QUERY.search(query)
     if match is None:
         return ""
@@ -20713,7 +20817,7 @@ def _not_opened(query: str, website_policy) -> str:
         address = address[:-1]
     if "://" not in address:
         address = f"https://{address}"
-    if not check_url_access(address, website_policy)[0]:
+    if _search_url_access(address, website_policy, blocked_sites)[0]:
         return ""
     return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
 
@@ -20793,7 +20897,7 @@ def _search_snippets(parts, footer):
 
 def _web_search(
     query: str,
-    max_results: int = 5,
+    max_results: int | None = None,
     timeout: int = _EXEC_TIMEOUT,
     url: str | None = None,
     cancel_event = None,
@@ -20838,14 +20942,20 @@ def _web_search(
         return "No query provided."
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
+    if max_results is None:
+        max_results = settings.max_results
+    blocked_sites = settings.blocked_sites
     sweep = None
-    not_opened = _not_opened(query, website_policy) or note
+    not_opened = _not_opened(query, website_policy, blocked_sites) or note
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
         effective_query = scope_search_query(query, website_policy)
         # Check the keys: a normalized policy is truthy even without restrictions.
-        restricted = any(
+        restricted = bool(blocked_sites) or any(
             (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
         )
         wanted = max_results * _POLICY_OVERFETCH if restricted else max_results
@@ -20885,7 +20995,7 @@ def _web_search(
                     client = DDGS(timeout = remaining)
                 try:
                     candidates = _ddgs_text(client, effective_query, wanted, backend)
-                    found = _usable_search_results(candidates, website_policy)
+                    found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
                     last_error = exc
@@ -20901,7 +21011,10 @@ def _web_search(
             return "Search cancelled."
         if not results:
             remaining = deadline - time.monotonic() if deadline else 5.0
-            allowed, _, _ = check_url_access("https://en.wikipedia.org/w/api.php", website_policy)
+            wikipedia = "https://en.wikipedia.org/w/api.php"
+            allowed, _, _ = check_url_access(wikipedia, website_policy)
+            if web_search_settings.blocked_site_reason(wikipedia, blocked_sites):
+                allowed = False
             if allowed and remaining > 0:
                 try:
                     fallback_timeout = min(remaining, 5.0)
@@ -20986,6 +21099,7 @@ def _web_search(
                 cancel_event,
                 website_policy,
                 sweep,
+                blocked_sites,
             )
         elif subjects:
             text += "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
@@ -21005,6 +21119,7 @@ def _web_search(
         return failure + not_opened
 
 
+SEARCH_SETTINGS_UNREADABLE = "the saved web search settings could not be read."
 # Bounds the credential scan; no search engine uses a query this long.
 SEARCH_QUERY_MAX_CHARS = 2000
 SEARCH_QUERY_TOO_LONG = (
@@ -21083,6 +21198,9 @@ def _image_search(
         return "No subjects provided."
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
     expected_generation = cache_generation() if sweep is None else sweep.generation
     try:
         from ddgs import DDGS
@@ -21106,7 +21224,7 @@ def _image_search(
     entries_all: list[dict[str, str]] = []
     for subject, raw in zip(cleaned, raw_by_subject):
         entries = register_images(
-            raw,
+            _without_blocked_images(raw, settings.blocked_sites),
             website_policy,
             max_images = IMAGE_SEARCH_PER_QUERY,
             subject = subject,
@@ -21138,6 +21256,7 @@ def _web_search_images_suffix(
     cancel_event,
     website_policy,
     sweep = None,
+    blocked_sites = (),
 ) -> str:
     from .search_images import (
         MAX_IMAGES_PER_SEARCH,
@@ -21164,7 +21283,9 @@ def _web_search_images_suffix(
     if cancel_event is not None and cancel_event.is_set():
         return ""
     entries = register_images(
-        list(raw or []), website_policy, expected_generation = expected_generation
+        _without_blocked_images(raw, blocked_sites),
+        website_policy,
+        expected_generation = expected_generation,
     )
     if not entries:
         return ""
@@ -24509,6 +24630,11 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+# One plain `sed -n 'A,Bp' FILE`, the whole command.
+_SED_READ = re.compile(
+    r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
+)
+
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
 
 
@@ -24525,6 +24651,7 @@ def _truncate(
     reader: str | None = None,
     task = None,
     failed_command: bool = False,
+    file_read: "re.Match | None" = None,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -24607,6 +24734,12 @@ def _truncate(
         total = text.count("\n") + 1 + omitted[1]
         resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
+        if file_read and shown and _posix_tools_available():
+            # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
+            return (
+                f"{preview}\n\n... (truncated to {limit} chars for the model; {where}, {size} chars total "
+                f"-- continue with:\n  {file_read[1]}{int(file_read[3]) + shown}{file_read[4]})"
+            ) + hint
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
@@ -25574,7 +25707,80 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-_EXIT_STATUS_LINE = re.compile(r"Exit code -?\d+:\n")
+_EXIT_ONE_MEANS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
+    **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
+    **dict.fromkeys(("test", "[", "[["), "The last test is false"),
+}
+_EXIT_STATUS_LINE = re.compile(
+    rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
+)
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
+_OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_SHELL_COMPLAINT = re.compile(
+    r"bash(?:\.exe)?: |\.studio_cmd_\w+\.sh: |" + "|".join(_LAUNCHER_FAILURE_MARKERS.values())
+)
+
+
+def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
+    if (
+        len(command) > _MAX_TERMINAL_SCAN_CHARS
+        or _SHELL_COMPLAINT.search(output)
+        or "SHELLOPTS" in env
+        or any(f"BASH_FUNC_{name}%%" in env for name in _EXIT_ONE_MEANS)
+    ):
+        return ""
+    said: set[str] = set()
+    program, over, negated, unsure = "", False, False, False
+    redirects, target = 0, ""
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
+        if kind == "word":
+            if text.startswith("\n"):
+                text, quoted = text.lstrip("\n"), False
+                if not text:
+                    continue
+            if not quoted and (
+                text in _SETS_THE_EXIT_CODE or "`" in text or ("${" in text and "}" not in text)
+            ):
+                return ""
+            if over:
+                said, over = set(), False
+            if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
+                # A ";" in the block would end the line that began before it.
+                return ""
+            if target:
+                # An earlier redirect may hide that this file cannot be opened.
+                if redirects > 1 and target != "<<<" and text not in ("/dev/null", "1", "2"):
+                    unsure = True
+                target = ""
+            elif text == "!" and not quoted and program in ("", "time"):
+                negated = True
+            elif not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+                program = "?" if quoted else text
+                if program in ("source", ".", "eval"):
+                    return ""
+            elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
+                unsure = True
+        elif kind != "op":
+            continue
+        elif text in ("(", ")", "<<", "<<-", "&"):
+            return ""
+        elif text in ("|", "|&"):
+            program, unsure, redirects = "", False, 0
+        elif text in ("&&", "||", ";", "\n"):
+            if text == "\n" and not program:
+                continue
+            if program == "cd" and redirects:
+                return ""
+            if negated or unsure or (redirects and program in ("echo", "printf", "[[")):
+                said.add("")
+            elif program not in ("", "cd", "echo", "printf"):
+                said.add(_EXIT_ONE_MEANS.get(program, ""))
+            over = over or text in (";", "\n")
+            program, negated, unsure, redirects = "", False, False, 0
+        else:
+            redirects, target = redirects + 1, text
+    return said.pop() if len(said) == 1 else ""
 
 
 def _zero_room_stub(size: int, spill: "str | None", complete: bool) -> str:
@@ -27341,9 +27547,23 @@ def _bash_exec(
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
-        if proc.returncode != 0:
+        answer = ""
+        if (
+            proc.returncode == 1
+            and result == output
+            and not omitted[0]
+            and profile not in _CMD_PROFILES
+        ):
+            answer = _exit_one_as_answer(command, output, safe_env)
+        if answer:
+            result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
+        elif proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
@@ -27355,7 +27575,8 @@ def _bash_exec(
                 hint = hint,
                 omitted = omitted,
                 task = task,
-                failed_command = proc.returncode != 0,
+                failed_command = proc.returncode != 0 and not answer,
+                file_read = file_read,
             )
             if result.strip()
             else "(no output)" + hint

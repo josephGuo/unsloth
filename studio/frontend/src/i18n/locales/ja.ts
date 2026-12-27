@@ -3067,6 +3067,7 @@ export const ja = {
         moreModels: "その他のモデル",
         pinMoreModels: "他のモデルをピン留め",
         defaultTag: "デフォルト",
+        multilingualTag: "多言語 · より高精度",
         localModel: "ローカルモデル",
         switched: "埋め込みモデルを {model} に設定しました",
         switchedNeedsDownload: "{model} はまだダウンロードされていません",
@@ -3084,6 +3085,18 @@ export const ja = {
         deviceGpu: "GPU",
         deviceLocked: "{name} で設定されています。",
         deviceSaveError: "埋め込みデバイスを変更できませんでした",
+        rerank: {
+          label: "結果を再ランキング",
+          description: "2 つ目の小さなモデルが、チャットが読む前に最も合う結果を先頭に並べます。",
+          hint:
+            "ファイルが英語でない場合や、ほぼ同じ内容の箇所が多い場合に特に役立ちます。質問ごとに GPU で約 1 秒、CPU で約 10 秒長くかかります。ドキュメントの検索時に読み込まれ、数分間使われないとメモリから解放されます。",
+          downloadSize: "オンにすると {size} をダウンロードします",
+          downloading: "ダウンロード中: {done} / {total}",
+          unfinished: "ダウンロードが完了しませんでした。",
+          retry: "再試行",
+          loadError: "再ランキングの設定を読み込めませんでした",
+          saveError: "再ランキングの設定を保存できませんでした",
+        },
       },
       storage: {
         sectionTitle: "ストレージ",
@@ -3160,6 +3173,39 @@ export const ja = {
           full:
             "すべてのツール呼び出しを確認なしで実行し、コードサンドボックスをオフにします。Python とターミナルのコードは、アカウントがアクセスできる任意のファイルを読み取り、変更できます。",
         },
+      },
+      devices: {
+        label: "ログイン中のデバイス",
+        description: "このアカウントにログインしているブラウザーとアプリです。",
+        current: "このデバイス",
+        desktopApp: "Unsloth Desktop",
+        browserOn: "{system} の {browser}",
+        unknown: "不明なデバイス",
+        lastUsed: "最終利用: {when}",
+        signOut: "ログアウト",
+        signOutOthers: "他のデバイスをログアウト",
+        loadError: "デバイスを読み込めませんでした",
+        signOutError: "ログアウトできませんでした",
+        keywords: "sessions session browsers log out logout sign out",
+      },
+      network: {
+        sectionTitle: "ネットワーク",
+        proxy: "プロキシ",
+        proxyDescription: "ダウンロード、ウェブ検索、クラウドモデルで Unsloth がインターネットに接続する方法です。",
+        system: "システム",
+        custom: "カスタム",
+        none: "プロキシなし",
+        overridesInherited: "Unsloth の起動時に指定されたプロキシの代わりに使用します。",
+        address: "プロキシのアドレス",
+        bypass: "プロキシを使わない接続先",
+        bypassDescription: "サイトをカンマで区切ります。このコンピューターには常にプロキシを使いません。",
+        test: "接続をテスト",
+        testing: "テスト中…",
+        okProxy: "プロキシ経由で接続しました ({ms} ミリ秒)",
+        okDirect: "直接接続しました ({ms} ミリ秒)",
+        restart: "すべてに反映するには Unsloth を再起動してください。",
+        saveError: "ネットワーク設定を保存できませんでした",
+        keywords: "http_proxy https_proxy proxy vpn firewall corporate",
       },
     },
     profile: {
@@ -4239,6 +4285,11 @@ export const ja = {
         images: "ウェブ検索の画像を表示",
         imagesDescription:
           "検索結果に画像を含めます。",
+        results: "検索ごとの結果数",
+        resultsDescription: "結果が多いほど、モデルのコンテキストを多く使います。",
+        blocked: "ブロックするサイト",
+        blockedDescription: "検索結果から除外され、チャットからも開けません。1 行に 1 つ入力します。",
+        saveError: "ウェブ検索の設定を保存できませんでした",
       },
       artifacts: {
         collapseHtmlBlocks: "HTMLブロックを折りたたむ",
@@ -4498,6 +4549,8 @@ export const ja = {
       fineTuneRecipeFailed: "チャットをレシピで開けませんでした",
       fineTuneTrainFailed:
         "トレーニングタブにデータセットを読み込めませんでした",
+      confirmDeletingMessages: "メッセージを削除する前に確認",
+      confirmDeletingMessagesDescription: "チャット内のメッセージを削除する前に確認します。",
     },
     connections: {
       title: "モデルプロバイダー",
@@ -8246,6 +8299,12 @@ export const ja = {
       noContent: "保存する内容がありません。",
       notInProject: "このチャットはプロジェクトに入っていません。",
     },
+    deleteConfirm: {
+      title: "このメッセージを削除しますか？",
+      prompt: "あなたのメッセージとその応答を削除します。元に戻すことはできません。",
+      reply: "この応答を削除します。元に戻すことはできません。",
+      dontAsk: "今後は確認しない",
+    },
   },
   chatPage: {
     newChat: "新しいチャット",
@@ -8606,6 +8665,7 @@ export const ja = {
       mlxHint: "このモデルが同時にデコードするチャット応答の数です (--parallel)。空欄にするとデフォルトになります。デコードを共有する応答はまとめて早く終わりますが、各応答は実行中ずっと自身のコンテキストをメモリに保持し、収まるように数が減らされることもありません。メモリに余裕がある場合にのみ増やしてください。",
       label: "並列スロット",
       aria: "並列デコードスロット",
+      inUse: "{value} を使用中",
     },
     speculative: {
       label: "投機的デコード",

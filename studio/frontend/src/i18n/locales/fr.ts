@@ -3136,6 +3136,7 @@ export const fr = {
         moreModels: "Plus de modèles",
         pinMoreModels: "Épingler d'autres modèles",
         defaultTag: "Par défaut",
+        multilingualTag: "Multilingue · Plus précis",
         localModel: "Modèle local",
         switched: "Modèle d'embedding défini sur {model}",
         switchedNeedsDownload: "{model} n'est pas encore téléchargé",
@@ -3153,6 +3154,19 @@ export const fr = {
         deviceGpu: "GPU",
         deviceLocked: "Défini par {name}.",
         deviceSaveError: "Impossible de changer l'appareil d'embedding",
+        rerank: {
+          label: "Reclasser les résultats",
+          description:
+            "Un second petit modèle place les meilleurs résultats en tête avant que le chat les lise.",
+          hint:
+            "Surtout utile quand vos fichiers ne sont pas en anglais ou que de nombreux passages disent presque la même chose. Ajoute environ une seconde par question sur GPU et environ 10 secondes sur CPU. Il se charge lors d'une recherche dans les documents et se décharge après quelques minutes d'inactivité.",
+          downloadSize: "Télécharge {size} à l'activation",
+          downloading: "Téléchargement : {done} sur {total}",
+          unfinished: "Le téléchargement n'est pas allé au bout.",
+          retry: "Réessayer",
+          loadError: "Impossible de charger le réglage de reclassement",
+          saveError: "Impossible d'enregistrer le réglage de reclassement",
+        },
       },
       storage: {
         sectionTitle: "Stockage",
@@ -3232,6 +3246,39 @@ export const fr = {
           full:
             "Exécute chaque appel d'outil sans demander et désactive le bac à sable du code : le code Python et terminal peut lire et modifier tout fichier accessible à votre compte.",
         },
+      },
+      devices: {
+        label: "Appareils connectés",
+        description: "Navigateurs et applications connectés à ce compte.",
+        current: "Cet appareil",
+        desktopApp: "Unsloth Desktop",
+        browserOn: "{browser} sur {system}",
+        unknown: "Appareil inconnu",
+        lastUsed: "Dernière activité {when}",
+        signOut: "Déconnecter",
+        signOutOthers: "Déconnecter les autres appareils",
+        loadError: "Impossible de charger vos appareils",
+        signOutError: "Impossible de déconnecter",
+        keywords: "sessions session browsers log out logout sign out",
+      },
+      network: {
+        sectionTitle: "Réseau",
+        proxy: "Proxy",
+        proxyDescription: "Comment Unsloth accède à Internet pour les téléchargements, la recherche web et les modèles cloud.",
+        system: "Système",
+        custom: "Personnalisé",
+        none: "Aucun proxy",
+        overridesInherited: "Utilisé à la place du proxy défini au lancement d'Unsloth.",
+        address: "Adresse du proxy",
+        bypass: "Ignorer le proxy pour",
+        bypassDescription: "Séparez les sites par des virgules. Cet ordinateur est toujours ignoré.",
+        test: "Tester la connexion",
+        testing: "Test en cours…",
+        okProxy: "Connecté via le proxy en {ms} ms",
+        okDirect: "Connecté directement en {ms} ms",
+        restart: "Redémarrez Unsloth pour l'appliquer partout.",
+        saveError: "Impossible d'enregistrer les réglages réseau",
+        keywords: "http_proxy https_proxy proxy vpn firewall corporate",
       },
     },
     profile: {
@@ -4322,6 +4369,11 @@ export const fr = {
         images: "Afficher les images de la recherche web",
         imagesDescription:
           "Inclut des images dans les résultats de recherche.",
+        results: "Résultats par recherche",
+        resultsDescription: "Plus il y a de résultats, plus ils occupent le contexte du modèle.",
+        blocked: "Sites bloqués",
+        blockedDescription: "Exclus des résultats et impossibles à ouvrir dans les discussions. Un par ligne.",
+        saveError: "Impossible d'enregistrer les réglages de recherche web",
       },
       artifacts: {
         collapseHtmlBlocks: "Réduire les blocs HTML",
@@ -4601,6 +4653,8 @@ export const fr = {
         "Échec de l'ouverture des discussions dans Recettes",
       fineTuneTrainFailed:
         "Échec du chargement du jeu de données dans l'onglet Entraîner",
+      confirmDeletingMessages: "Confirmer avant de supprimer des messages",
+      confirmDeletingMessagesDescription: "Demander confirmation avant de supprimer un message d'une discussion.",
     },
     connections: {
       title: "Fournisseurs de modèles",
@@ -8456,6 +8510,12 @@ export const fr = {
       noContent: "Aucun contenu à enregistrer.",
       notInProject: "Ce chat ne fait partie d'aucun projet.",
     },
+    deleteConfirm: {
+      title: "Supprimer ce message ?",
+      prompt: "Votre message et sa réponse seront supprimés. Cette action est irréversible.",
+      reply: "La réponse sera supprimée. Cette action est irréversible.",
+      dontAsk: "Ne plus demander",
+    },
   },
   chatPage: {
     newChat: "Nouveau chat",
@@ -8822,6 +8882,7 @@ export const fr = {
       mlxHint: "Réponses de chat que ce modèle décode en même temps (--parallel). Laissez vide pour la valeur par défaut. Les réponses qui partagent un décodage se terminent plus tôt ensemble, mais chacune garde son propre contexte en mémoire tant qu'elle s'exécute, et rien ne réduit ce nombre pour qu'il tienne : ne l'augmentez que si la mémoire le permet.",
       label: "Emplacements parallèles",
       aria: "Emplacements de décodage parallèles",
+      inUse: "{value} utilisé",
     },
     speculative: {
       label: "Décodage spéculatif",

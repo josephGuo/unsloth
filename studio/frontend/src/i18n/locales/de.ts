@@ -3136,6 +3136,7 @@ export const de = {
         moreModels: "Weitere Modelle",
         pinMoreModels: "Weitere Modelle anheften",
         defaultTag: "Standard",
+        multilingualTag: "Mehrsprachig · Genauer",
         localModel: "Lokales Modell",
         switched: "Embedding-Modell auf {model} gesetzt",
         switchedNeedsDownload: "{model} ist noch nicht heruntergeladen",
@@ -3153,6 +3154,21 @@ export const de = {
         deviceGpu: "GPU",
         deviceLocked: "Festgelegt durch {name}.",
         deviceSaveError: "Das Embedding-Gerät konnte nicht geändert werden",
+        rerank: {
+          label: "Ergebnisse neu sortieren",
+          description:
+            "Ein zweites kleines Modell stellt die besten Treffer nach vorn, bevor der Chat sie liest.",
+          hint:
+            "Hilft am meisten, wenn die Dateien nicht auf Englisch sind oder viele Passagen fast dasselbe sagen. Kostet pro Frage etwa eine Sekunde auf der GPU und etwa 10 Sekunden auf der CPU. Es wird beim Durchsuchen von Dokumenten geladen und nach einigen Minuten Leerlauf entladen.",
+          downloadSize: "Lädt beim Einschalten {size} herunter",
+          downloading: "Wird heruntergeladen: {done} von {total}",
+          unfinished: "Der Download wurde nicht abgeschlossen.",
+          retry: "Erneut versuchen",
+          loadError:
+            "Die Einstellung zum Neusortieren konnte nicht geladen werden",
+          saveError:
+            "Die Einstellung zum Neusortieren konnte nicht gespeichert werden",
+        },
       },
       storage: {
         sectionTitle: "Speicher",
@@ -3232,6 +3248,39 @@ export const de = {
           full:
             "Führt jeden Tool-Aufruf ohne Nachfrage aus und schaltet die Code-Sandbox ab, sodass Python- und Terminal-Code jede Datei lesen und ändern kann, auf die dein Konto zugreifen kann.",
         },
+      },
+      devices: {
+        label: "Angemeldete Geräte",
+        description: "Browser und Apps, die bei diesem Konto angemeldet sind.",
+        current: "Dieses Gerät",
+        desktopApp: "Unsloth Desktop",
+        browserOn: "{browser} auf {system}",
+        unknown: "Unbekanntes Gerät",
+        lastUsed: "Zuletzt aktiv {when}",
+        signOut: "Abmelden",
+        signOutOthers: "Andere Geräte abmelden",
+        loadError: "Deine Geräte konnten nicht geladen werden",
+        signOutError: "Abmelden nicht möglich",
+        keywords: "sessions session browsers log out logout sign out",
+      },
+      network: {
+        sectionTitle: "Netzwerk",
+        proxy: "Proxy",
+        proxyDescription: "Wie Unsloth für Downloads, Websuche und Cloud-Modelle ins Internet gelangt.",
+        system: "System",
+        custom: "Benutzerdefiniert",
+        none: "Kein Proxy",
+        overridesInherited: "Wird anstelle des Proxys verwendet, mit dem Unsloth gestartet wurde.",
+        address: "Proxy-Adresse",
+        bypass: "Proxy umgehen für",
+        bypassDescription: "Websites durch Kommas trennen. Dieser Computer wird immer umgangen.",
+        test: "Verbindung testen",
+        testing: "Wird getestet…",
+        okProxy: "Über den Proxy in {ms} ms verbunden",
+        okDirect: "Direkt in {ms} ms verbunden",
+        restart: "Starte Unsloth neu, damit dies überall gilt.",
+        saveError: "Netzwerkeinstellungen konnten nicht gespeichert werden",
+        keywords: "http_proxy https_proxy proxy vpn firewall corporate",
       },
     },
     profile: {
@@ -4324,6 +4373,11 @@ export const de = {
         images: "Bilder aus der Websuche anzeigen",
         imagesDescription:
           "Bilder in Suchergebnisse aufnehmen.",
+        results: "Ergebnisse pro Suche",
+        resultsDescription: "Mehr Ergebnisse belegen mehr vom Kontext des Modells.",
+        blocked: "Blockierte Websites",
+        blockedDescription: "Werden aus den Ergebnissen ausgelassen und der Chat kann sie nicht öffnen. Eine pro Zeile.",
+        saveError: "Websuche-Einstellungen konnten nicht gespeichert werden",
       },
       artifacts: {
         collapseHtmlBlocks: "HTML-Blöcke einklappen",
@@ -4599,6 +4653,8 @@ export const de = {
       fineTuneRecipeFailed: "Chats konnten nicht in „Rezepte“ geöffnet werden",
       fineTuneTrainFailed:
         "Datensatz konnte nicht in den Tab „Trainieren“ geladen werden",
+      confirmDeletingMessages: "Vor dem Löschen von Nachrichten bestätigen",
+      confirmDeletingMessagesDescription: "Vor dem Löschen einer Nachricht in einem Chat nachfragen.",
     },
     connections: {
       title: "Modellanbieter",
@@ -8445,6 +8501,12 @@ export const de = {
       noContent: "Kein Inhalt zum Speichern.",
       notInProject: "Dieser Chat gehört zu keinem Projekt.",
     },
+    deleteConfirm: {
+      title: "Diese Nachricht löschen?",
+      prompt: "Deine Nachricht und die Antwort darauf werden gelöscht. Das lässt sich nicht rückgängig machen.",
+      reply: "Die Antwort wird gelöscht. Das lässt sich nicht rückgängig machen.",
+      dontAsk: "Nicht mehr nachfragen",
+    },
   },
   chatPage: {
     newChat: "Neuer Chat",
@@ -8813,6 +8875,7 @@ export const de = {
       mlxHint: "Chat-Antworten, die dieses Modell gleichzeitig dekodiert (--parallel). Leer lassen für den Standard. Antworten, die sich eine Dekodierung teilen, sind gemeinsam schneller fertig, aber jede hält ihren eigenen Kontext im Speicher, solange sie läuft, und nichts verringert die Anzahl passend – erhöhe sie nur, wenn genug Speicher da ist.",
       label: "Parallele Slots",
       aria: "Parallele Dekodier-Slots",
+      inUse: "{value} in Verwendung",
     },
     speculative: {
       label: "Spekulative Dekodierung",
