@@ -83,6 +83,9 @@ SAME = (
     (QWEN4_12, "b_3072"),
     (IQ3_12, "ub_1536"),
     (IQ3_12_R32, "b_3072"),
+    # Without the repair both start a larger micro-batch with fewer switches.
+    (IQ3_12_R32, "ctx"),
+    (QWEN4_WIN, "ctx"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -122,7 +125,6 @@ def plans(tmp_path_factory):
         *(
             p
             for p in (
-                QWEN4_WIN + "ctx",
                 QWEN38 + "double",
                 QWEN38 + "ctx_4slots",
                 R9700 + "ub_1024",
@@ -216,13 +218,14 @@ def test_more_context_is_not_worth_slots(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    for cell in (MUSE + "kv_4slots", QWEN38 + "double", R9700 + "ub_1024", QWEN4_WIN + "ctx"):
+    for cell in (MUSE + "kv_4slots", QWEN38 + "double"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
     assert _facts(on[MUSE + "kv_4slots"])[2] == 4
     assert _facts(on[QWEN38 + "ctx_4slots"])[1:3] == (32768, 4)
     assert _facts(on[QWEN38 + "double"])[1] == 65536
     assert H.flag(on[R9700 + "ub_1024"][2], "--ubatch-size") == "1024"
+    assert H.flag(on[R9700 + "ub_1024"][2], "-c") == H.flag(on[R9700 + "auto"][2], "-c")
 
 
 def test_two_slots_with_the_same_arguments_get_autos_prompt_kernels(plans):
@@ -304,14 +307,23 @@ def _verdict(
         ({}, 32768, "q8_0", "auto"),
         ({}, 0, "q8_0", "auto"),
         ({}, 0, "f16", "own"),
-        ({}, 32768, "f16", [(32768, True, 0)]),
+        ({}, 32768, "f16", [(32768, True, 0), (0, True, 0)]),
         ({}, 16384, None, [(16384, False, 0)]),
-        ({}, 16384, "f16", [(16384, False, 0), (16384, True, 0)]),
+        ({}, 16384, "f16", [(16384, False, 0), (16384, True, 0), (0, True, 0)]),
         ({}, 65536, None, "own"),
     ],
 )
 def test_which_plan_starts(changes, ctx, kv, want):
     assert _verdict(L._AsAutoPlan(OWN), AUTO_FACTS._replace(**changes), ctx, kv) == want
+
+
+def test_a_kv_type_beside_extra_arguments_drops_no_other_try():
+    args = ("--top-k", "20")
+    rest = (L._AsAutoTry(auto_batch = True), L._AsAutoTry())
+    first = L._AsAutoTry(extra_args = args)
+    with pytest.raises(L._AsAutoPlan) as again:
+        L._AsAutoPlan(OWN, (first, *rest)).settle(AUTO_FACTS._replace(argv = args), 65536, "f16")
+    assert again.value.tries == (first._replace(keep_kv = True), *rest)
 
 
 def test_a_plan_made_again_for_its_start_still_has_the_users_values():
@@ -394,7 +406,13 @@ def test_a_blank_batch_field_is_autos_to_fill(setting):
     for size in ("batch", "ubatch"):
         for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
             keeps = bool(setting) and size not in typed
-            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            asked = plan
+            if other.ubatch > own.ubatch > 512 and "ubatch" in typed:
+                with pytest.raises(L._AsAutoPlan) as capped:
+                    plan.settle(other, 0, None)
+                asked = capped.value
+                assert asked.now.ubatch_cap == own.ubatch
+            assert _verdict(asked, other, 0) == ("auto" if keeps else "own"), (size, other)
             assert plan.starts(other, 0, None) == keeps
 
 
@@ -418,6 +436,16 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
     assert again.value.tries == (L._AsAutoTry(),)
+
+
+def test_values_that_are_all_autos_own_start_its_launch():
+    own = OWN._replace(drafter = True, draft_depth = 2, ubatch = 2048)
+    whole = (L._AsAutoTry(all_auto = True),)
+    assert _verdict(L._AsAutoPlan(own, whole), AUTO_FACTS) == "auto"
+    assert _verdict(L._AsAutoPlan(own), AUTO_FACTS) == "own"
+    switches = {"launch": ((), frozenset({"LLAMA_KV_LEND": "8192"}.items()))}
+    for more in ({"slots": 4}, {"drafter_declined": True}, {"resident": True}, switches):
+        assert _verdict(L._AsAutoPlan(own._replace(**more), whole), AUTO_FACTS) == "own", more
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
@@ -1071,3 +1099,174 @@ def test_launch_facts_read_every_spelling():
     assert short.args == tuple(base) and short.fit_target_mib == 608
     odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
     assert odd.draft_depth == odd.prompt_group == 0
+
+
+def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
+    H.needs_fork()
+    profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}
+    rows = H.plan_variants(
+        tmp_path, [([QWEN4_12 + n for n in ("auto", "ub_args")], {}, RELEASE)], profiles
+    )[0]
+    auto, small = (rows[QWEN4_12 + n] for n in ("auto", "ub_args"))
+    assert (H.flag(auto[2], "--ubatch-size"), H.flag(small[2], "--ubatch-size")) == ("1536", "1024")
+    assert H.flag(small[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert small[0]["env_added"]["LLAMA_KV_LEND"] == auto[0]["env_added"]["LLAMA_KV_LEND"]
+
+
+@pytest.mark.parametrize(
+    "cap, raised, held, wants",
+    [
+        (0, (2048, 2048), (None, None), (2048, 2048)),
+        (2048, (2048, 2048), (None, None), (2048, 2048)),
+        (1300, (2048, 2048), (None, None), (2048, 1300)),
+        (1024, (4096, 4096), (None, 512), (4096, 1024)),
+        (1024, (2048, 2048), (2048, 1120), (2048, 1120)),
+        (1024, (None, None), (None, None), (None, None)),
+    ],
+)
+def test_a_raise_stops_at_the_users_micro_batch(cap, raised, held, wants):
+    assert L._raise_up_to(cap, raised, held) == wants
+
+
+SMALLER = {
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|": 1536,
+    "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|": 1300,
+    "cuda-win|inkling2_mini_q4kxl|v8|g4|r64|": 1024,
+    "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|": 1536,
+}
+
+
+@pytest.fixture(scope = "module")
+def smaller(tmp_path_factory):
+    H.needs_fork()
+    profiles = {"auto": AUTO, **{f"ub{n}": {**AUTO, "n_ubatch": n} for n in SMALLER.values()}}
+    cells = [cell + name for cell, n in SMALLER.items() for name in ("auto", f"ub{n}")]
+    return H.plan_variants(tmp_path_factory.mktemp("smaller"), [(cells, {}, RELEASE)], profiles)[0]
+
+
+@pytest.mark.parametrize("cell", SMALLER)
+def test_a_smaller_micro_batch_keeps_autos_context(smaller, cell):
+    auto, small = (smaller[cell + name][2] for name in ("auto", f"ub{SMALLER[cell]}"))
+    assert H.flag(small, "--ubatch-size") == str(SMALLER[cell])
+    assert int(H.flag(auto, "--ubatch-size")) > SMALLER[cell]
+    assert int(H.flag(small, "-c")) >= int(H.flag(auto, "-c"))
+    assert H.flag(small, "--parallel") == H.flag(auto, "--parallel")
+    assert H.flag(small, "--spec-type") == H.flag(auto, "--spec-type")
+
+
+RTX5060TI = {
+    "cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"),
+    "total_mib": 16311,
+    "free_mib": 15850,
+    "width": 8,
+}
+KV_8_BIT = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+TYPED_KV = {
+    "auto": {},
+    "q8": {"kv": "q8_0"},
+    "q5": {"kv": "q5_1"},
+    "q4": {"kv": "q4_0"},
+    "q8_args": {"extra_args": KV_8_BIT},
+    "q8_saved": {"kv": "q8_0", "ctx": 65536, "n_ubatch": 1024, "n_parallel": 2},
+    "bf16": {"kv": "bf16"},
+    "x16": {"width": 16},
+    "x16_q8": {"width": 16, "kv": "q8_0"},
+}
+RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
+RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
+OTHER_16GB = {
+    "rtx40_q5": {**RTX4060TI, "kv": "q5_1"},
+    "rtx40_q4": {**RTX4060TI, "kv": "q4_0"},
+    "rtx_a4000_q8": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16376, "kv": "q8_0"},
+}
+
+
+@pytest.fixture(scope = "module")
+def typed_kv(tmp_path_factory):
+    H.needs_fork()
+    more = {**TYPED_KV, **RTX40, **OTHER_16GB}
+    profiles = {name: {**RTX5060TI, **card} for name, card in more.items()}
+    cells = [QWEN4_16 + name for name in profiles]
+    on, off = H.plan_variants(
+        tmp_path_factory.mktemp("typed_kv"),
+        [(cells, {}, RELEASE), (cells, {"UNSLOTH_QWEN4_16GB_LEND": "off"}, RELEASE)],
+        profiles,
+    )
+    return {name: (on[QWEN4_16 + name], off[QWEN4_16 + name]) for name in profiles}
+
+
+def _without_kv(argv):
+    out, skip = [], ("--cache-type-k", "--cache-type-v", "--preempt-ram")
+    for i, arg in enumerate(argv):
+        if arg not in skip and (not i or argv[i - 1] not in skip):
+            out.append(arg)
+    return out
+
+
+@pytest.mark.parametrize("name", ["q8", "q8_args", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_keep_the_launch_that_lends_chat_memory(typed_kv, name):
+    (auto, _), (own, _) = typed_kv["auto"], typed_kv[name]
+    kv = (H.flag(own[2], "--cache-type-k"), H.flag(own[2], "--cache-type-v"))
+    assert kv == (("q5_1", "q5_1") if name == "q5" else ("q8_0", "q8_0"))
+    assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192" and "--cpu-moe" in auto[2]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+@pytest.mark.parametrize("name", ["q8", "q8_saved", "q5"])
+def test_8_and_5_bit_kv_have_no_less_context_and_an_off_switch(typed_kv, name):
+    on, off = typed_kv[name]
+    assert int(H.flag(on[2], "-c")) >= int(H.flag(off[2], "-c"))
+    assert H.flag(on[2], "--parallel") == H.flag(off[2], "--parallel")
+    assert "LLAMA_KV_LEND" not in off[0]["env_added"] and "--cpu-moe" not in off[2]
+    assert off[0]["env_added"]["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "192"
+    assert H.flag(off[2], "--fit-target") == "512"
+
+
+BESIDE_KV = {
+    "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|": {"n_ubatch": 2048},
+    "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|": {"ctx": 65536},
+    "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|": {"n_ubatch": 2048},
+}
+
+
+@pytest.fixture(scope = "module")
+def beside_kv(tmp_path_factory):
+    H.needs_fork()
+    profiles = {"kv_alone": {"kv": "q8_0"}}
+    cells = []
+    for i, (cell, value) in enumerate(BESIDE_KV.items()):
+        profiles[f"kv_and_{i}"] = {"kv": "q8_0", **value}
+        cells += [cell + "kv_alone", f"{cell}kv_and_{i}"]
+    work = tmp_path_factory.mktemp("beside_kv")
+    rows = H.plan_variants(work, [(cells, {}, RELEASE)], profiles)[0]
+    return [(rows[c + "kv_alone"], rows[f"{c}kv_and_{i}"]) for i, c in enumerate(BESIDE_KV)]
+
+
+@pytest.mark.parametrize("i", range(len(BESIDE_KV)))
+def test_a_value_of_auto_beside_a_kv_type_costs_nothing(beside_kv, i):
+    alone, both = beside_kv[i]
+    assert both[2] == alone[2] and both[0]["env_added"] == alone[0]["env_added"]
+
+
+def test_8_bit_kv_keeps_autos_launch_without_lending(typed_kv):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_q8"]
+    assert "LLAMA_KV_LEND" not in auto[0]["env_added"]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):
+    (auto, _), (own, off) = typed_kv["rtx40"], typed_kv["rtx40_q8"]
+    assert own[0]["env_added"] == auto[0]["env_added"]
+    assert own[0]["env_added"]["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+    assert "LLAMA_MOE_PROMPT_CHAIN" not in off[0]["env_added"]
+    assert [H.flag(r[2], "--fit-target") for r in (own, off)] == ["608", "512"]
+    assert H.flag(own[2], "-c") == H.flag(off[2], "-c") == "65536"
+
+
+@pytest.mark.parametrize("name", ["bf16", "q4", *OTHER_16GB])
+def test_other_kv_types_and_cards_do_not_move(typed_kv, name):
+    on, off = typed_kv[name]
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
