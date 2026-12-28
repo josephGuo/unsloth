@@ -477,7 +477,13 @@ def PatchRL(FastLanguageModel):
     from transformers.trainer_pt_utils import nested_detach
 
     @torch.no_grad()
-    def unsloth_prediction_step(self, model, inputs, prediction_loss_only, ignore_keys):
+    def unsloth_prediction_step(
+        self,
+        model,
+        inputs,
+        prediction_loss_only,
+        ignore_keys = None,
+    ):
         has_labels = (
             False
             if len(self.label_names) == 0
@@ -497,7 +503,12 @@ def PatchRL(FastLanguageModel):
                 inputs = {**inputs, "use_cache": False}
         if ignore_keys is None:
             if hasattr(self.model, "config"):
-                ignore_keys = getattr(self.model.config, "keys_to_ignore_at_inference", [])
+                # transformers 5 names the KV cache "cache".
+                ignore_keys = getattr(
+                    self.model.config,
+                    "keys_to_ignore_at_inference",
+                    ["past_key_values", "cache"],
+                )
             else:
                 ignore_keys = []
 
@@ -554,18 +565,20 @@ def PatchRL(FastLanguageModel):
                 else:
                     loss = None
                     with self.compute_loss_context_manager():
-                        tokenized_output = self.processing_class(
-                            inputs["prompt"],
-                            padding = True,
-                            truncation = True,
-                            return_tensors = "pt",
-                        ).to(model.device)
-                        outputs = model(**tokenized_output)
+                        if "prompt" in inputs:
+                            inputs = self.processing_class(
+                                inputs["prompt"],
+                                padding = True,
+                                truncation = True,
+                                return_tensors = "pt",
+                            ).to(model.device)
+                        outputs = model(**inputs)
                     if isinstance(outputs, dict):
                         logits = tuple(v for k, v in outputs.items() if k not in ignore_keys)
                     else:
                         logits = outputs
-                    if self.args.past_index >= 0:
+                    # transformers 5 has no past_index.
+                    if getattr(self.args, "past_index", -1) >= 0:
                         self._past = outputs[self.args.past_index - 1]
         finally:
             # A raising eval must not leave UNSLOTH_RETURN_LOGITS=1 on, which blocks packing and padding-free
@@ -5047,6 +5060,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap the vLLM LoRA rounding for {RLTrainer_name}: {e}")
 
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        from ._neftune import wrap_rollout_scoring
+        wrap_rollout_scoring(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+
     if trainer_file == "rloo_trainer":
         # Restore eval mode after generation's for_training(), or RLOO eval batches fill the training buffer.
         try:
@@ -8867,6 +8884,9 @@ def PatchFastRL(
         return
     # Must run before patch_trl_rl_trainers: trl modules imported after the sys.modules walk keep the old binding.
     patch_trl_disable_gradient_checkpointing()
+    from ._neftune import patch_trl_use_adapter
+
+    patch_trl_use_adapter()
     try:
         import trl.trainer.utils  # noqa: F401
         from ..import_fixes import fix_trl_fused_lm_head_backbone
