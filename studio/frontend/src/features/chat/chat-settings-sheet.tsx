@@ -50,6 +50,7 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
   NumericValueInput,
+  fetchTemplateReasoningSupport,
   isServedByLlamaCpp,
   presetLoadSettingNames,
   snapSliderToStep,
@@ -142,9 +143,10 @@ import {
 import {
   clearInheritedSystemPrompt,
   isLocalModelPath,
+  modelOnPage,
   UNLIMITED_TOOL_CALLS,
 } from "./stores/chat-runtime-store";
-import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
+import { inheritedSystemPrompt, samplingPlace, threadCapturesSampling, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -327,6 +329,7 @@ function specFallbackMessage({
       return translate("runSettings.specFallback.drafterNoVram", { drafter });
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
+    case "mtp_head_no_room":
     case "runtime_error":
       return translate("runSettings.specFallback.runtimeError", { drafter });
     case "drafter_unloadable":
@@ -1675,6 +1678,10 @@ export function ChatSettingsPanel({
                   Checkbox={Checkbox}
                   defaults={DEFAULT_INFERENCE_PARAMS}
                   qwenThinking={resolveQwenThinkingParams}
+                  modelOf={modelOnPage}
+                  chatHoldsSampling={threadCapturesSampling}
+                  placeOf={samplingPlace}
+                  readsThinking={fetchTemplateReasoningSupport}
                 />
               </Suspense>
             ) : null}
