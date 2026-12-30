@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, NamedTuple, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 if __package__:
     from . import prebuilt_core as _core
@@ -67,6 +67,9 @@ PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
         "sd-prebuilt-sha256.json": "37b9778171feaad38328f9991c7990a5010752f3d33cf36f8f0597601e68fcff",
     },
 }
+
+# The oldest compute capability each CUDA line of DEFAULT_TAG has code for (GTX 900 / 10 are 5.2 / 6.1).
+PINNED_CUDA_MIN_SM: dict[str, int] = {"12": 70, "13": 75}
 
 REPO = DEFAULT_REPO
 
@@ -546,7 +549,7 @@ def _sms_from_env() -> Optional[tuple[list[str], list[str]]]:
     return sms, sms
 
 
-_HOST_SMS_CACHE: list[tuple[list[str], list[str]]] = []
+_HOST_CACHE: list[Any] = []
 
 
 def _llama_installer() -> Any:
@@ -557,21 +560,43 @@ def _llama_installer() -> Any:
     return llama
 
 
+def _detected_host() -> Any:
+    if not _HOST_CACHE:
+        try:
+            _HOST_CACHE.append(_llama_installer().detect_host())
+        except Exception as exc:  # noqa: BLE001
+            print(f"sd-cli: NVIDIA card and driver detection failed ({exc})", flush = True)
+            _HOST_CACHE.append(None)
+    return _HOST_CACHE[0]
+
+
 def host_cuda_sms() -> tuple[list[str], list[str]]:
     """Returns (all physical GPUs' SMs, visible GPUs' SMs); ([], []) when unknown."""
     override = _sms_from_env()
     if override is not None:
         return override
-    if not _HOST_SMS_CACHE:
-        try:
-            host = _llama_installer().detect_host()
-            visible = _core.normalize_compute_caps(host.compute_caps)
-            physical = _core.normalize_compute_caps(list(host.physical_compute_caps) + visible)
-            _HOST_SMS_CACHE.append((physical, visible))
-        except Exception as exc:  # noqa: BLE001 -- unknown capability -> the portable bundle
-            print(f"sd-cli: compute capability detection failed ({exc})", flush = True)
-            _HOST_SMS_CACHE.append(([], []))
-    return _HOST_SMS_CACHE[0]
+    host = _detected_host()
+    if host is None:
+        return [], []
+    visible = _core.normalize_compute_caps(host.compute_caps)
+    return _core.normalize_compute_caps(list(host.physical_compute_caps) + visible), visible
+
+
+def pinned_cuda_needs_newer_driver() -> bool:
+    """Pinned CUDA builds fail below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    host = _detected_host()
+    return host is not None and _core.driver_below_cuda_prebuilt_floor(host)
+
+
+def pinned_cuda_lacks_host(cuda_major: Optional[str] = None) -> bool:
+    """True when no usable NVIDIA GPU here can run the pinned CUDA build; unknown GPUs and other pins are False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    floor = PINNED_CUDA_MIN_SM.get(cuda_major or "12")
+    _physical, visible = host_cuda_sms()
+    return bool(floor and visible) and all(int(sm) < floor for sm in visible)
 
 
 def _fetch_manifest(release: dict, *, timeout: float = 30.0) -> Optional[dict]:
@@ -916,6 +941,7 @@ def _download(
     dest: Path,
     *,
     timeout: float = 300.0,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> None:
     import shutil
     import time
@@ -927,10 +953,18 @@ def _download(
             if time.monotonic() - start >= timeout:
                 break
             time.sleep(_DOWNLOAD_BACKOFF_S * (2 ** (attempt - 1)))
+        if check_cancelled is not None:
+            check_cancelled()
         req = urllib.request.Request(url, headers = {"User-Agent": "unsloth-sd-cpp-installer"})
         try:
             with urllib.request.urlopen(req, timeout = timeout) as resp, open(dest, "wb") as f:  # noqa: S310
-                shutil.copyfileobj(resp, f)
+                if check_cancelled is None:
+                    shutil.copyfileobj(resp, f)
+                else:
+                    # read1 returns what has arrived, so a slow line does not delay the check.
+                    while chunk := resp.read1(256 * 1024):
+                        f.write(chunk)
+                        check_cancelled()
             return
         except urllib.error.HTTPError as exc:
             if exc.code != 429 and exc.code < 500:
@@ -1546,6 +1580,7 @@ def install(
     accelerator: str = "auto",
     token: Optional[str] = None,
     cuda_major: Optional[str] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Path:
     target = install_dir or default_install_dir()
     # Own target only if created, empty or marked, else uninstall could wipe user files.
@@ -1591,8 +1626,10 @@ def install(
     print(f"downloading {chosen} -> {archive}", flush = True)
     try:
         try:
-            _download(url, archive)
+            _download(url, archive, check_cancelled = check_cancelled)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            if check_cancelled is not None:
+                check_cancelled()
             if not release.get(_SHIPPED_KEY):
                 raise
             print(
@@ -1616,7 +1653,7 @@ def install(
             archive = target / chosen
             repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None
             print(f"downloading {chosen} -> {archive}", flush = True)
-            _download(url, archive)
+            _download(url, archive, check_cancelled = check_cancelled)
         _verify_sha256(archive, asset.get("digest"))
         if repacked is not None:
             _tar_gz_to_zip(archive, repacked)
@@ -1631,6 +1668,9 @@ def install(
                 chosen = chosen,
                 tag = release.get("tag_name"),
             )
+        # The last point: a tree replacement that has begun is finished.
+        if check_cancelled is not None:
+            check_cancelled()
         print("extracting ...", flush = True)
         with zipfile.ZipFile(archive) as zf:
             supplied = _archive_binary_paths(zf, target)

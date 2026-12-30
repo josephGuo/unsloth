@@ -28,6 +28,7 @@ type Hook = {
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
   remove: (documentId: string) => Promise<boolean>;
+  removeMany: (documentIds: string[]) => Promise<void>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -299,6 +300,72 @@ test("an ended event stream keeps the file indexing until the job completes", as
     assert.equal(app.render().documents[0]?.numChunks, 12);
     assert.equal(app.render().hasIndexing, false);
   } finally {
+    app.dispose();
+  }
+});
+
+test("behind the first eight files being read, the list has the news and each file asks once", async () => {
+  const running = { status: "running", progress: 0.2, stage: "parsing", error: null as string | null };
+  const jobs = Array.from({ length: 30 }, () => ({ ...running }));
+  const asked: string[] = [];
+  let sent = 0;
+  let withJobs = true;
+  const app = harness({
+    events: () => {
+      throw new Error("RAG stream capacity reached");
+    },
+    list: async () =>
+      jobs.map(({ status, progress, stage }, i) => ({
+        id: `doc${i + 1}`,
+        filename: `${i + 1}.pdf`,
+        status,
+        managed: false,
+        ...(withJobs && status === "running" && { job: { stage, progress } }),
+      })) as unknown as RagDocument[],
+    api: {
+      uploadThreadDocument: async () => {
+        sent += 1;
+        return { documentId: `doc${sent}`, jobId: `job${sent}`, filename: `${sent}.pdf` };
+      },
+      getJob: async (jobId: string) => {
+        asked.push(jobId);
+        return { id: jobId, documentId: jobId.replace("job", "doc"), ...jobs[Number(jobId.slice(3)) - 1] };
+      },
+    },
+  });
+  const row = (id: string) =>
+    app.render().documents.find((doc) => doc.id === id) as RagDocument & { progress?: number; stage?: string };
+  const nextRound = () => new Promise((resolve) => setTimeout(resolve, 1600));
+  try {
+    const hook = app.render();
+    await flush();
+    await hook.upload(Array.from({ length: 30 }, (_, i) => report(`${i + 1}.pdf`)));
+    await flush();
+    assert.equal(new Set(asked).size, 30);
+    assert.equal(row("doc30").progress, 0.2);
+    await app.render().refresh();
+    const before = app.render().documents;
+    asked.length = 0;
+    await nextRound();
+    assert.deepEqual(asked, Array.from({ length: 8 }, (_, i) => `job${i + 1}`));
+    assert.equal(app.render().documents, before, "unchanged answers draw nothing");
+
+    jobs[29] = { ...running, progress: 0.7, stage: "embedding" };
+    await app.render().refresh();
+    assert.deepEqual([row("doc30").progress, row("doc30").stage], [0.7, "embedding"]);
+    withJobs = false;
+    await app.render().refresh();
+    assert.equal(row("doc30").progress, 0.7, "an older server's list leaves what is known");
+
+    jobs[28] = { ...running, status: "failed", error: "bad file" };
+    asked.length = 0;
+    await app.render().refresh();
+    await flush();
+    assert.deepEqual(asked, ["job29"]);
+    assert.deepEqual(app.errors, ["Couldn't index 29.pdf"]);
+  } finally {
+    // Leaving the page goes on asking until each file is done.
+    for (const job of jobs) job.status = "completed";
     app.dispose();
   }
 });
@@ -919,6 +986,121 @@ test("a file removed in a chat leaves the side chat's list too", async () => {
     assert.deepEqual([documents, hasIndexing], [[], false]);
   } finally {
     for (const app of [chat, side]) app.dispose();
+  }
+});
+
+const LINKED_NOTE = "Linked-folder documents are managed by folder synchronization";
+
+function folderChat(
+  refuse: (ids: string[]) => Array<{ id: string; status: number; detail: string }> = () => [],
+) {
+  let rows = Array.from({ length: 200 }, (_, i) => ({
+    id: `doc${i}`,
+    filename: `folder/${i}.txt`,
+    status: "completed",
+  })) as RagDocument[];
+  let working = 0;
+  const requests: string[] = [];
+  const drop = (ids: string[]) => {
+    rows = rows.filter((row) => !ids.includes(row.id));
+  };
+  const gate = { current: Promise.resolve() };
+  const app = harness({
+    list: async () => {
+      requests.push("list");
+      return rows;
+    },
+    api: {
+      deleteDocument: async (id: string) => {
+        requests.push("delete");
+        drop([id]);
+      },
+      deleteDocuments: async (ids: string[]) => {
+        requests.push("delete");
+        await gate.current;
+        const refused = refuse(ids);
+        drop(ids.filter((id) => !refused.some((entry) => entry.id === id)));
+        return refused;
+      },
+      knowledgeBaseUploadCount: () => working,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        working += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  });
+  return { app, requests, gate, ids: rows.map(({ id }) => id) };
+}
+
+test("removing a folder asks once for all its files, not once per file", async () => {
+  const { app, requests, ids } = folderChat();
+  try {
+    app.render();
+    await flush();
+    requests.length = 0;
+    await app.render().removeMany(ids);
+    await flush();
+    assert.equal(requests.filter((name) => name === "delete").length, 1);
+    assert.ok(requests.length <= 3, `${requests.length} requests`);
+    assert.deepEqual(app.render().documents, []);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a file the server keeps comes back alone, with one message", async () => {
+  const { app, ids } = folderChat(() => [
+    { id: "doc3", status: 404, detail: "Document not found" },
+    { id: "doc7", status: 409, detail: LINKED_NOTE },
+  ]);
+  try {
+    app.render();
+    await flush();
+    const removal = app.render().removeMany(ids.slice(0, 100));
+    assert.equal(app.render().documents.length, 100);
+    await removal;
+    assert.deepEqual(app.errors, ["Delete failed"]);
+    assert.deepEqual(
+      app.render().documents.map(({ id }) => id),
+      ["doc3", "doc7", ...ids.slice(100)],
+    );
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a failed removal puts every file of the folder back", async () => {
+  const { app, ids } = folderChat(() => {
+    throw new Error("Server busy");
+  });
+  try {
+    app.render();
+    await flush();
+    await app.render().removeMany(ids);
+    assert.deepEqual(app.errors, ["Delete failed"]);
+    assert.deepEqual(app.render().documents.map(({ id }) => id), ids);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a list read while a folder is being removed does not bring it back", async () => {
+  const { app, gate, ids } = folderChat();
+  const running = deferred<void>();
+  try {
+    app.render();
+    await flush();
+    gate.current = running.promise;
+    const hook = app.render();
+    const removal = hook.removeMany(ids.slice(0, 150));
+    await hook.refresh({ quiet: true });
+    assert.equal(app.render().documents.length, 50);
+    running.resolve();
+    await removal;
+    assert.equal(app.render().documents.length, 50);
+  } finally {
+    app.dispose();
   }
 });
 

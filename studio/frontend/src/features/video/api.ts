@@ -26,6 +26,9 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** Every clip runs at steps and guidance above, whatever is asked. */
+  fixed_recipe?: boolean;
+  from_lora?: boolean;
   num_frames: number;
   fps: number;
   fps_range?: [number, number] | null;
@@ -59,6 +62,8 @@ export interface VideoStatus {
   model_ref?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -104,6 +109,7 @@ export interface VideoStatus {
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
@@ -154,6 +160,7 @@ export interface VideoLoadProgress {
 export interface VideoLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   model_kind?: "gguf" | "single_file" | "pipeline";
   base_repo?: string;
@@ -225,6 +232,7 @@ export interface VideoGenerateRequest {
   audio_flow_shift?: number;
   continuation_video?: string;
   continuation_keep?: VideoContinuationKeep;
+  continued_from?: string;
 }
 
 export type VideoContinuationKeep = "last" | "first";
@@ -259,6 +267,7 @@ export interface GalleryVideo {
   memory_mode?: string | null;
   offload_policy?: string | null;
   baked_loras?: string[];
+  joined_from?: string[] | null;
   created_at: string;
   archived?: boolean;
   order_at?: number | null;
@@ -382,7 +391,7 @@ export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatu
 export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/video/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -506,8 +515,16 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+export async function deleteGalleryVideo(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/video/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
@@ -541,7 +558,8 @@ export async function fetchGalleryVideoExport(
   format: "webm" | "gif",
 ): Promise<Blob> {
   const res = await authFetch(
-    `/api/inference/video/gallery/${id}/export?format=${format}`,
+    // The browser keeps an export for a year: raise v when exports of the same clip change.
+    `/api/inference/video/gallery/${id}/export?format=${format}&v=2`,
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res.blob();
