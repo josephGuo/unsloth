@@ -56,6 +56,7 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface VideoStatus {
   resident_load_id?: string | null;
+  model_ref?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
@@ -102,6 +103,7 @@ export interface VideoStatus {
   prompt_hint?: string | null;
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
@@ -391,8 +393,10 @@ export async function getVideoDownloadPlan(
 
 export async function generateVideo(
   body: VideoGenerateRequest,
+  expectModel?: string | null,
 ): Promise<VideoGenerateResponse> {
-  const response = await authFetch("/api/inference/video/generate", {
+  const query = expectModel ? `?expect_model=${encodeURIComponent(expectModel)}` : "";
+  const response = await authFetch(`/api/inference/video/generate${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
