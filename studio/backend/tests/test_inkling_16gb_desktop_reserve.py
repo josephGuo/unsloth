@@ -17,6 +17,8 @@ pytestmark = [
 ]
 
 SWITCH = "UNSLOTH_MEASURED_RESERVE"
+# The RTX 50 start that lends chat memory has a test of its own.
+NO_LENDING = {"UNSLOTH_KV_LEND": "off"}
 # The Q3 file's own folder has no drafter: that of the Q4 cell lends it.
 Q4 = "cuda-linux|inkling2_mini_q4kxl_dspark|v16|g4|r64"
 DSPARK = "unsloth__Inkling-2-Mini-GGUF__dspark/dspark-Inkling-2-Mini-Q8_0.gguf"
@@ -46,6 +48,13 @@ RAISED = {
     "four_chats_set": _card(n_parallel = 4),
     "typed_ctx": _card(extra_args = ["-c", "152064"]),
     "set_16_bit_kv": _card(kv = "f16"),
+}
+# With more than 15 GiB free only a context set by hand starts it.
+LONG = {
+    "empty_card": _card(free = 15500, extra_args = ["-c", "156160"]),
+    "empty_rtx_4080": _card(
+        "NVIDIA GeForce RTX 4080", "8.9", 15361, 16376, extra_args = ["-c", "262144"]
+    ),
 }
 STAYS = {
     "tesla_t4": ("cuda-linux|" + Q3, _card("Tesla T4", "7.5", total = 15360)),
@@ -79,13 +88,13 @@ STAYS = {
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     H.needs_fork()
-    cells = {**STAYS, **{k: ("cuda-linux|" + Q3, p) for k, p in RAISED.items()}}
+    cells = {**STAYS, **{k: ("cuda-linux|" + Q3, p) for k, p in {**RAISED, **LONG}.items()}}
     cells["the_drafters_folder"] = (Q4, {})
     ids = {k: f"{cell}|ink16_{k}" for k, (cell, _p) in cells.items()}
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     runs = H.plan_variants(
         tmp_path_factory.mktemp("ink16"),
-        [(list(ids.values()), env, release) for env in ({}, {SWITCH: "off"})],
+        [(list(ids.values()), env, release) for env in (NO_LENDING, {**NO_LENDING, SWITCH: "off"})],
         profiles = {f"ink16_{k}": p for k, (_c, p) in cells.items()},
     )
     # Each run links the files into a folder of its own.
@@ -98,10 +107,12 @@ def plans(tmp_path_factory):
     ]
 
 
-@pytest.mark.parametrize("name", RAISED)
-def test_the_launch_keeps_96_mib_more_free_and_all_else(plans, name):
+@pytest.mark.parametrize("name", [*RAISED, *LONG])
+def test_the_launch_keeps_more_free_and_all_else(plans, name):
     (argv, env), (off_argv, off_env) = (p[name] for p in plans)
-    assert H.flag(off_argv, "--fit-target") == "640" and H.flag(argv, "--fit-target") == "736"
+    assert H.flag(off_argv, "--fit-target") == "640" and H.flag(argv, "--fit-target") == (
+        "768" if name in LONG else "736"
+    )
     at = argv.index("--fit-target") + 1
     assert argv[:at] + argv[at + 1 :] == off_argv[:at] + off_argv[at + 1 :]
     assert env == off_env
@@ -168,9 +179,13 @@ def test_only_the_launch_that_was_measured_is_raised(monkeypatch):
     for env in ({"LLAMA_KV_LEND": "40960"}, {"LLAMA_ARG_UBATCH": "1024"}):
         assert raised(env = env) is None, env
     assert raised(arch = "qwen4exp") is None
-    for free in (None, (), (12000,), (15600,), (14463, 14463)):
+    for free in (None, (), (12000,), (17409,), (14463, 14463)):
         assert raised(free = free) is None, free
+    lends = {"LLAMA_KV_LEND": "20480"}
+    assert raised(free = (15360,), env = lends) is None
     assert not probes  # the card is only asked for this launch
+    for free in ((15361,), (17408,)):
+        assert raised(free = free) == raised(free = free, env = lends) == _cmd(fit_target = "768")
     assert all(raised(sm = sm) == _cmd(fit_target = "736") for sm in (86, 89))
     assert raised(sm = 75) is None and raised(sm = None) is None
     monkeypatch.setenv(SWITCH, "off")
