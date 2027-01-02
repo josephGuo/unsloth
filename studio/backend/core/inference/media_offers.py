@@ -355,7 +355,7 @@ def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Opti
         in_8_bits = _HOSTED_GB.get(fam.name, in_8_bits)
     if not in_8_bits:
         return None
-    # As _inplace_int8_streams: converted weights stream only from page-locked RAM, else the load keeps 16 bits.
+    # Converted weights stream only from page-locked RAM, else the load keeps 16 bits.
     # A video load writes them to a file of its own instead and streams that.
     in_8_bits *= _MIB_PER_GB
     if auto == CONVERTED and not model.video and in_8_bits > _lockable_mib():
@@ -547,7 +547,9 @@ def _radeon_cannot_load(model: _Model, target: Any, *, gguf: bool) -> bool:
     refusal = rocm_ram.table_refusal(
         model.family, model.base, target, gguf = gguf, total_mib = total, room_mib = room
     )
-    return refusal is not None
+    return refusal is not None and not (
+        gguf and rocm_ram.engine_draws(model.family, model.base, target)
+    )
 
 
 def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:
